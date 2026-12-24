@@ -1,38 +1,42 @@
 {
   "schema": "atif-analytics/semantic-v1",
-  "classifier": "bge-small-en-v1.5-context-v4",
-  "generated_at": "2026-12-24T04:05:54Z",
-  "inputs": 14931,
+  "classifier": "bge-small-en-v1.5-qwen4b-context-v6",
+  "generated_at": "2026-12-24T04:19:33Z",
+  "inputs": 14936,
   "sessions": 371,
   "topics": {
-    "inference": 4532,
-    "agents": 3965,
-    "world": 2138,
-    "cloud": 1498,
-    "writing": 1938,
-    "mixed": 200,
-    "coordination": 48,
-    "unknown": 612
+    "inference": 4108,
+    "agents": 3651,
+    "world": 1845,
+    "cloud": 1388,
+    "writing": 1987,
+    "product": 635,
+    "career": 169,
+    "personal": 229,
+    "mixed": 270,
+    "coordination": 63,
+    "unknown": 591
   },
   "resolution": {
-    "direct": 4525,
-    "context": 9693,
-    "mixed": 101,
-    "unresolved": 612
+    "direct": 4751,
+    "context": 9408,
+    "adjudicated": 82,
+    "mixed": 104,
+    "unresolved": 591
   },
   "intents": {
-    "hypothesis": 714,
+    "hypothesis": 716,
     "experimental_design": 421,
-    "correction": 1475,
+    "correction": 1477,
     "architecture": 326,
     "implementation": 2265,
     "question": 865,
     "approval": 1301,
-    "other": 7564
+    "other": 7565
   },
   "followthrough": {
-    "tool_activity": 882,
-    "response_only": 473,
+    "tool_activity": 883,
+    "response_only": 476,
     "no_response": 58,
     "history_only": 3788,
     "verification_activity": 423
@@ -45,8 +49,8 @@
   },
   "by_intent": {
     "hypothesis": {
-      "tool_activity": 77,
-      "response_only": 21,
+      "tool_activity": 78,
+      "response_only": 22,
       "no_response": 5,
       "history_only": 611,
       "verification_activity": 38
@@ -60,7 +64,7 @@
     },
     "correction": {
       "tool_activity": 288,
-      "response_only": 225,
+      "response_only": 227,
       "no_response": 30,
       "history_only": 932,
       "verification_activity": 165
@@ -93,7 +97,7 @@
     },
     {
       "harness": "Codex",
-      "inputs": 890,
+      "inputs": 895,
       "sessions": 152
     },
     {
