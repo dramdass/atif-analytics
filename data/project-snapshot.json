@@ -1,0 +1,52 @@
+{
+  "schema": "atif-analytics/projects-v1",
+  "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
+  "generated_at": "2026-12-24T08:57:47Z",
+  "inputs": 14892,
+  "sessions": 366,
+  "coverage": {
+    "discovered": 218,
+    "processed": 216,
+    "failed": 0,
+    "skipped": 2,
+    "pending": 0
+  },
+  "privacy": {
+    "min_sessions": 5
+  },
+  "semantic_digest": "73df8b8b626dfeeceecdbffe32925247c567bd374ce60c5dac5f4f6b38c695b0",
+  "projects": [
+    {
+      "id": "modelplane",
+      "inputs": 4428,
+      "sessions": 93,
+      "direct_inputs": 608,
+      "workspace_inputs": 3820,
+      "interventions": 2049,
+      "observable": 405,
+      "verification_like": 102
+    },
+    {
+      "id": "outcomerouter",
+      "inputs": 25,
+      "sessions": 6,
+      "direct_inputs": 25,
+      "workspace_inputs": 0,
+      "interventions": null,
+      "observable": null,
+      "verification_like": null
+    },
+    {
+      "id": "project-champagne",
+      "inputs": 5,
+      "sessions": 5,
+      "direct_inputs": 5,
+      "workspace_inputs": 0,
+      "interventions": null,
+      "observable": null,
+      "verification_like": null
+    }
+  ],
+  "unattributed_inputs": 10434,
+  "snapshot_digest": "b44dddc4ae30937b056f209c7fb469e836ba695d331b0e077f52cb1b34574ee4"
+}

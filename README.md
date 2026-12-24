@@ -114,6 +114,34 @@ The paired `atif-analytics/flow-v1` snapshot contains counts of complete observe
 
 Rare paths are coarsened with default minimum count 5, including a complementary suppression guard; totals reconcile without exposing independent rare cross-tabs. Configuration `semantic.flow_min_count` can increase the threshold. Exact aggregate semantic counts remain separate. Both files have matching metadata and a SHA-256 binding computed over canonical JSON, excluding generation time. The digest checks pairing and integrity; it is not an authenticity signature. [Synthetic flow](examples/synthetic-flow.json) and [paired semantic example](examples/synthetic-semantic-flow.json) contain fictional counts only. Readers must validate the pair before drawing flows. ATIF v2 is not supported by the v1 adapter.
 
+## Public project attribution (opt-in)
+
+Configure a private `projects.public` map of public IDs to literal aliases
+and absolute roots of verified workspaces. Do not include confidential project
+names. A unique explicit name reference takes precedence over a workspace
+association. Multiple explicit matches abstain. Unmatched inputs stay
+unattributed. These are associations, not proof that each input implements the
+project. A session may contribute to more than one public project.
+
+The collector replays normalized ATIF locally and aligns accepted user inputs
+with cached intent and action windows. It caches closed labels privately,
+invalidating them when the source, configuration or retained record changes.
+The optional `atif-analytics/projects-v1` companion snapshot matches the
+semantic aggregate by digest, coverage and population. A public project needs
+at least five distinct retained sessions. Rare attribution or outcome bins
+are withheld. Project IDs and counts are the only project-specific fields.
+Private session IDs, aliases and workspace roots never enter Git.
+
+Only after you have approved publishing the named aggregates, set
+`projects.publish` to true and specify the permitted IDs in
+`projects.publish_ids`. The publisher updates all enabled companions together,
+retaining the prior public snapshot if replay is incomplete. IDs outside the
+publication allowlist stay unattributed even if local evidence exists.
+
+A consuming site can link each approved public project ID to its public case
+study or reproducible artifacts. Do not publish raw trajectories from private
+sessions merely because a project is public.
+
 ## Review and calibrate
 
 The ATIF-evals v0.1.3 integration scores independent topic labels,
