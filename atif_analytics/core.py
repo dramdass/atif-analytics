@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 TOPICS = ("inference", "agents", "world", "cloud", "writing", "mixed", "unknown")
 STEERING = ("correction", "direction", "evidence", "hypothesis")
-HARNESSES = ("Claude", "Codex", "Pi", "Gemini", "Antigravity", "OTel", "ATIF", "Harbor", "OpenAI", "Inspect")
+HARNESSES = ("Claude","Claude History", "Codex", "Pi", "Gemini", "Antigravity", "OTel", "ATIF", "Harbor", "OpenAI", "Inspect")
 PATTERNS = {
     "inference": r"\b(?:inference|serving|vllm|sglang|tgi|gpu|cuda|kv.cache|prefill|decode|throughput|latency|modelplane|tensor.parallel|quantiz\w+|batching|accelerator|checkpoint.serving)\b",
     "agents": r"\b(?:agent\w*|harness\w*|eval\w*|verifier|benchmark\w*|atif|harbor|trajectory|rollout|reward|post.training|fine.tun\w+|sft|grpo|rlhf|tool.call|task.router|orchestrat\w+)\b",
@@ -75,7 +75,8 @@ def summarize_trajectory(obj, harness):
     # Internal pseudonymous ID: never exported. Prefer the stable trajectory/session ID.
     sid=obj.get("trajectory_id") or obj.get("session_id")
     if not sid: raise ValueError("ATIF missing stable identity")
-    digest=hashlib.sha256((harness+"\0"+str(sid)).encode()).hexdigest()
+    identity_harness="Claude" if harness=="Claude History" else harness
+    digest=hashlib.sha256((identity_harness+"\0"+str(sid)).encode()).hexdigest()
     sc=Counter(k for m,_ in messages if (k:=steering(m)))
     return {"id":digest,"harness":harness,"inputs":len(messages),"topics":dict(Counter(labels)),
             "steering":dict(sc),"controls":sum(bool(CONTROL.search(m)) for m,_ in messages),
@@ -83,8 +84,12 @@ def summarize_trajectory(obj, harness):
 
 def aggregate(records,coverage):
     dedup={}
+    def rank(rec):
+        # Full trajectories take precedence over a history-only projection, even
+        # when the history index retained more display entries.
+        return (rec["harness"]!="Claude History",rec["inputs"])
     for rec in records:
-        if rec and (rec["id"] not in dedup or rec["inputs"]>dedup[rec["id"]]["inputs"]):dedup[rec["id"]]=rec
+        if rec and (rec["id"] not in dedup or rank(rec)>rank(dedup[rec["id"]])):dedup[rec["id"]]=rec
     rows=list(dedup.values())
     topics,steers,inputs_by,sessions_by=Counter(),Counter(),Counter(),Counter()
     ds=[]; controls=control_sessions=0

@@ -1,6 +1,6 @@
 # ATIF Analytics
 
-**A local-first human–AI collaboration atlas.** Understand the topics you spend time on, the directions and constraints you give agents, and explicit experimental controls. The normalized interchange format is [ATIF](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md). The [interactive demo](https://dramdass.com/chat-analytics/) is an aggregate snapshot.
+**Local-first analytics for human–AI collaboration.** Understand the topics you spend time on, the directions and constraints you give agents, and explicit experimental controls. The normalized interchange format is [ATIF](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md). The [interactive demo](https://dramdass.com/chat-analytics/) is an aggregate snapshot.
 
 ```mermaid
 flowchart LR
@@ -34,6 +34,7 @@ python -m unittest discover -s tests -v
 | Input | Adapter | Status |
 |---|---|---|
 | ATIF v1.x | `atif` | Direct canonical input |
+| Claude history index | `claude-history` | User-only fallback for missing retained transcripts |
 | Claude Code | `claude-session`, `claude-stream` | Existing atif-evals converter |
 | Codex | `codex-session` | Existing atif-evals converter |
 | Pi | `pi-session` | Existing atif-evals converter |
@@ -50,7 +51,7 @@ Install [atif-evals](https://github.com/dramdass/atif-evals) v0.1.1 with its pin
 uv run --with 'atif-evals @ git+https://github.com/dramdass/atif-evals@v0.1.1' python -m atif_analytics refresh --config ~/.config/atif-analytics/config.json
 ```
 
-Copy and edit the [example configuration](examples/config.example.json) outside the repository. Paths are explicit and opt-in. In the example, Claude transcripts are restricted to session IDs present in the local interactive history index and Codex files to human-facing source types. Deleted or unretained transcripts remain unavailable; a history-index total is not comparable to the ATIF total. Only use your own permitted human-conversation logs; don't add benchmark runs, tool traces from other users, duplicated exports or unapproved employer data. Use one canonical export per logical session; distinct source IDs cannot in general be cross-correlated. `refresh` caps per-batch input bytes and files, caches local aggregate records (not text), excludes failed/oversized sources, and reports pending backfill. Existing canonical ATIF can be supplied directly. Raw converted files are temporary.
+Copy and edit the [example configuration](examples/config.example.json) outside the repository. Paths are explicit and opt-in. In the example, Claude transcripts are restricted to session IDs present in the local interactive history index and Codex files to human-facing source types. The optional Claude history adapter projects recorded human display inputs into user-only ATIF. It ignores paste bodies and groups by stable session ID. When a full trajectory exists, it takes precedence; unindexed SDK sessions remain excluded. The public snapshot reports history-only coverage separately, because missing assistant responses and tool traces cannot be recovered. Only use your own permitted human-conversation logs; don't add benchmark runs, tool traces from other users, duplicated exports or unapproved employer data. Use one canonical export per logical session; distinct source IDs cannot in general be cross-correlated. `refresh` caps per-batch input bytes and files, caches local aggregate records (not text), excludes failed/oversized sources, and reports pending backfill. Existing canonical ATIF can be supplied directly. Raw converted files are temporary.
 
 ## Publishing
 
@@ -66,7 +67,7 @@ python -m atif_analytics refresh --config ~/.config/atif-analytics/config.json -
 
 - Topic labels use broad deterministic keyword rules plus conservative nearby-turn context within a session. Mixed and unresolved remain explicit.
 - Steering categories are exclusive lexical heuristics. They are not quality or causality scores. The strict control screen counts explicit experimental-method markers separately.
-- The runner deduplicates by harness and stable trajectory/session identifier, retaining the most complete seen export. Multiple representations of the same session with unrelated IDs are not safely deduplicable.
+- The runner deduplicates by harness and stable trajectory/session identifier, retaining the most complete seen export, with a full Claude trajectory preferred over its history-only projection. Multiple representations of the same session with unrelated IDs are not safely deduplicable.
 - A source may omit turns, timestamps, user identities, or full context. Public snapshot coverage should be read with those limits. Dates describe records with parseable timestamps, not guaranteed corpus boundaries.
 - Use separate archived snapshots for different collection methods instead of claiming a comparable longitudinal trend.
 
