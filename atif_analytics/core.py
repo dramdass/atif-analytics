@@ -1,0 +1,123 @@
+"""Canonical ATIF reader and deterministic, deliberately conservative analytics."""
+import hashlib
+import re
+from collections import Counter
+from datetime import datetime, timezone
+
+TOPICS = ("inference", "agents", "world", "cloud", "writing", "mixed", "unknown")
+STEERING = ("correction", "direction", "evidence", "hypothesis")
+HARNESSES = ("Claude", "Codex", "Pi", "Gemini", "Antigravity", "OTel", "ATIF", "Harbor", "OpenAI", "Inspect")
+PATTERNS = {
+    "inference": r"\b(?:inference|serving|vllm|sglang|tgi|gpu|cuda|kv.cache|prefill|decode|throughput|latency|modelplane|tensor.parallel|quantiz\w+|batching|accelerator|checkpoint.serving)\b",
+    "agents": r"\b(?:agent\w*|harness\w*|eval\w*|verifier|benchmark\w*|atif|harbor|trajectory|rollout|reward|post.training|fine.tun\w+|sft|grpo|rlhf|tool.call|task.router|orchestrat\w+)\b",
+    "world": r"\b(?:world.model\w*|memory|episodic|spatial|planning.agent|game\w*|arc.agi|spelke|object.permanence|environment.rollout|state.transition|belief.state|sensorimotor|latent.dynamics)\b",
+    "cloud": r"\b(?:kubernetes|crossplane|cloud|iam|networking|terraform|control.plane|identity|rbac|security|k8s|infrastructure|terraform|reconcile)\b",
+    "writing": r"\b(?:blog|article|resume|résumé|interview|career|recruiter|portfolio|consulting|website|poem|restaurant|travel|vacation|family|product.design|copywriting)\b",
+}
+RE = {k: re.compile(v, re.I) for k, v in PATTERNS.items()}
+CORRECT = re.compile(r"\b(?:not that|actually|instead|wrong|incorrect|don't|do not|must not|avoid|constraint|must|ensure|fix|change this|rather than|only when|never|too much|missing)\b", re.I)
+EVIDENCE = re.compile(r"\b(?:verify|validate|measure|evaluate|benchmark|ablation|baseline|evidence|held.out|reproducib\w+|confidence interval|falsif\w+|test result|experiment|compare against)\b", re.I)
+HYPOTHESIS = re.compile(r"\b(?:hypothesis|hunch|I think|what if|could it be|I suspect|maybe we|my idea|conjecture|suppose)\b", re.I)
+DIRECTION = re.compile(r"\b(?:let's|let us|try|explore|implement|build|add|create|investigate|design|develop|switch to|now focus|next step|run this|start with)\b", re.I)
+CONTROL = re.compile(r"\b(?:held.out|ablation|falsif\w+|confound\w+|negative control|positive control|confidence interval|matched (?:budget|tokens|tasks)|same (?:planner|budget|seed|harness|tasks)|freeze (?:the |all )?(?:baseline|model|checkpoint|split)|reproducib\w+)\b",re.I)
+WRAPPER = re.compile(r"<(?:system-reminder|environment_context|developer_instructions|user_instructions|tool_result|tool-response|command-output|local-command-stdout|system-reminder)[^>]*>.*?</(?:system-reminder|environment_context|developer_instructions|user_instructions|tool_result|tool-response|command-output|local-command-stdout|system-reminder)>", re.I|re.S)
+SYSTEM_START = re.compile(r"^\s*(?:<system-reminder>|<environment_context>|<tool_result>|<local-command-stdout>|<command-name>|\[automated notification\]|\[agent notification\])", re.I)
+def text_part(value):
+    if isinstance(value,str): return value
+    if isinstance(value,list):
+        return "\n".join(text_part(x) for x in value)
+    if isinstance(value,dict):
+        return text_part(value.get("text", "")) if value.get("type") in ("text", "input_text") else ""
+    return ""
+def human_text(step):
+    if step.get("source")!="user": return ""
+    if step.get("tool_calls") or step.get("observation"): return ""
+    value=WRAPPER.sub("",text_part(step.get("message"))).strip()
+    if not value or SYSTEM_START.search(value) or value.startswith(("[tool result]", "Command:")): return ""
+    return value
+
+def topic(text):
+    scores=Counter({k: len(v.findall(text)) for k,v in RE.items()})
+    best=scores.most_common()
+    if not best or best[0][1]==0:return "unknown"
+    if best[1][1]==best[0][1]:return "mixed"
+    return best[0][0]
+def contextualize(labels):
+    result=list(labels)
+    for i,label in enumerate(labels):
+        if label!="unknown":continue
+        near=[x for x in labels[max(0,i-8):min(len(labels),i+9)] if x not in ("unknown","mixed")]
+        ranked=Counter(near).most_common()
+        if ranked and ranked[0][1]>=2 and ranked[0][1]/len(near)>=0.75:
+            result[i]=ranked[0][0]
+    return result
+def steering(text):
+    # Exclusive priority prevents one input being counted multiple times.
+    for label,regex in (("evidence",EVIDENCE),("correction",CORRECT),("hypothesis",HYPOTHESIS),("direction",DIRECTION)):
+        if regex.search(text):return label
+    return None
+def timestamp(value):
+    if isinstance(value,str):
+        try:return datetime.fromisoformat(value.replace("Z","+00:00")).astimezone(timezone.utc).date().isoformat()
+        except ValueError:return None
+    return None
+
+def summarize_trajectory(obj, harness):
+    if harness not in HARNESSES: raise ValueError("unrecognized harness label")
+    if not isinstance(obj,dict) or not str(obj.get("schema_version","")).startswith("ATIF-") or not isinstance(obj.get("steps"),list):
+        raise ValueError("expected an ATIF trajectory")
+    steps=obj["steps"]
+    messages=[(human_text(s),timestamp(s.get("timestamp"))) for s in steps if isinstance(s,dict)]
+    messages=[(m,d) for m,d in messages if m]
+    labels=contextualize([topic(m) for m,_ in messages])
+    dates=[d for _,d in messages if d]
+    if not messages:return None
+    # Internal pseudonymous ID: never exported. Prefer the stable trajectory/session ID.
+    sid=obj.get("trajectory_id") or obj.get("session_id")
+    if not sid: raise ValueError("ATIF missing stable identity")
+    digest=hashlib.sha256((harness+"\0"+str(sid)).encode()).hexdigest()
+    sc=Counter(k for m,_ in messages if (k:=steering(m)))
+    return {"id":digest,"harness":harness,"inputs":len(messages),"topics":dict(Counter(labels)),
+            "steering":dict(sc),"controls":sum(bool(CONTROL.search(m)) for m,_ in messages),
+            "first":min(dates) if dates else None,"last":max(dates) if dates else None}
+
+def aggregate(records,coverage):
+    dedup={}
+    for rec in records:
+        if rec and (rec["id"] not in dedup or rec["inputs"]>dedup[rec["id"]]["inputs"]):dedup[rec["id"]]=rec
+    rows=list(dedup.values())
+    topics,steers,inputs_by,sessions_by=Counter(),Counter(),Counter(),Counter()
+    ds=[]; controls=control_sessions=0
+    for r in rows:
+        topics.update(r["topics"]);steers.update(r["steering"])
+        inputs_by[r["harness"]]+=r["inputs"];sessions_by[r["harness"]]+=1
+        controls+=r["controls"];control_sessions+=bool(r["controls"])
+        ds.extend(d for d in (r["first"],r["last"]) if d)
+    result={"schema":"atif-analytics/v1","classifier":"local-rules-v1",
+            "generated_at":datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00","Z"),
+            "inputs":sum(topics.values()),"sessions":len(rows),"first_date":min(ds) if ds else None,"last_date":max(ds) if ds else None,
+            "topics":{k:topics[k] for k in TOPICS},"steering":{k:steers[k] for k in STEERING},
+            "strict_controls":{"inputs":controls,"sessions":control_sessions},
+            "sources":[{"harness":h,"inputs":inputs_by[h],"sessions":sessions_by[h]} for h in HARNESSES if h in inputs_by],
+            "coverage":{k:int(coverage.get(k,0)) for k in ("discovered","processed","failed","skipped","pending")}}
+    validate_snapshot(result)
+    return result
+def validate_snapshot(s):
+    """Reject arbitrary keys, paths, identifiers, prose or inconsistent counts before publishing."""
+    def count(x):return type(x) is int and x>=0
+    def require(condition): 
+        if not condition:raise ValueError("invalid public snapshot")
+    require(type(s) is dict and set(s)=={"schema","classifier","generated_at","inputs","sessions","first_date","last_date","topics","steering","strict_controls","sources","coverage"})
+    require(s["schema"]=="atif-analytics/v1" and s["classifier"]=="local-rules-v1")
+    require(isinstance(s["generated_at"],str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",s["generated_at"]))
+    require(all(d is None or (isinstance(d,str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}",d)) for d in (s["first_date"],s["last_date"])))
+    require(count(s["inputs"]) and count(s["sessions"]) and s["sessions"]<=s["inputs"])
+    require(set(s["topics"])==set(TOPICS) and all(count(x) for x in s["topics"].values()) and sum(s["topics"].values())==s["inputs"])
+    require(set(s["steering"])==set(STEERING) and all(count(x) for x in s["steering"].values()) and sum(s["steering"].values())<=s["inputs"])
+    require(set(s["strict_controls"])=={"inputs","sessions"} and all(count(x) for x in s["strict_controls"].values()) and s["strict_controls"]["inputs"]<=s["inputs"] and s["strict_controls"]["sessions"]<=s["sessions"])
+    require(isinstance(s["sources"],list))
+    require(all(set(r)=={"harness","inputs","sessions"} and r["harness"] in HARNESSES and count(r["inputs"]) and count(r["sessions"]) for r in s["sources"]))
+    require(len({r["harness"] for r in s["sources"]})==len(s["sources"]) and sum(r["inputs"] for r in s["sources"])==s["inputs"] and sum(r["sessions"] for r in s["sources"])==s["sessions"])
+    require(set(s["coverage"])=={"discovered","processed","failed","skipped","pending"} and all(count(x) for x in s["coverage"].values()))
+    require(sum(s["coverage"][k] for k in ("processed","failed","skipped","pending"))==s["coverage"]["discovered"])
+    return s
