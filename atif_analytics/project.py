@@ -245,3 +245,28 @@ def refresh_projects(config,semantic):
         atomic(path,{"identity":identity,"records":active})
         atomic(state/"project-snapshot.json",snapshot)
         return snapshot
+
+
+def public_project_update_safe(previous,current):
+    """Conservatively batch repeated named-project count releases.
+
+    A published Git history is observable, so per-snapshot cell suppression
+    alone is insufficient. For each changed existing row require a change
+    of at least k distinct associated sessions, plus at least k in each
+    changed disclosed integer count. Removed rows require explicit review.
+    Newly emitted rows have already passed the snapshot's distinct-session
+    floor. This reduces temporal differencing risk; it is not a formal
+    differential-privacy guarantee.
+    """
+    k=max(previous["privacy"]["min_sessions"],current["privacy"]["min_sessions"])
+    before={r["id"]:r for r in previous["projects"]}
+    after={r["id"]:r for r in current["projects"]}
+    if not set(before)<=set(after):return False
+    for slug,old in before.items():
+        new=after[slug]
+        if old==new:continue
+        if abs(new["sessions"]-old["sessions"])<k:return False
+        for field in ROW_FIELDS-{"id"}:
+            a,b=old[field],new[field]
+            if type(a)is int and type(b)is int and a!=b and abs(a-b)<k:return False
+    return True

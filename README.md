@@ -136,7 +136,12 @@ Only after you have approved publishing the named aggregates, set
 `projects.publish` to true and specify the permitted IDs in
 `projects.publish_ids`. The publisher updates all enabled companions together,
 retaining the prior public snapshot if replay is incomplete. IDs outside the
-publication allowlist stay unattributed even if local evidence exists.
+publication allowlist stay unattributed even if local evidence exists. Repeated
+public releases also require each changed existing project row to accumulate
+at least the configured minimum change in distinct sessions and disclosed
+counts. This batches small differences rather than exposing them through Git
+history; it is not a formal differential-privacy guarantee. A shrinking or
+removed named project requires explicit review.
 
 A consuming site can link each approved public project ID to its public case
 study or reproducible artifacts. Do not publish raw trajectories from private
