@@ -4,7 +4,8 @@ ATIF Analytics measures topics, human interventions and recorded agent actions.
 It uses [ATIF](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md)
 as its input format and shares adapters and review tools with
 [ATIF-evals](https://github.com/dramdass/atif-evals). The
-[live atlas](https://dramdass.com/chat-analytics/) shows aggregate measurements.
+[ATIF Visuals](https://github.com/dramdass/atif-visuals) renders the aggregate contract.
+The [live atlas](https://dramdass.com/chat-analytics/) is one public instance.
 
 ```mermaid
 flowchart LR
@@ -12,6 +13,8 @@ flowchart LR
   A[ATIF files] --> C[Local analytics]
   E --> C
   C --> S[Public aggregate]
+  S --> D[ATIF Visuals]
+  D --> W[Site or static host]
   C --> R[Private review windows]
   R --> V[ATIF-evals blind review and calibration]
   V --> C
@@ -30,12 +33,12 @@ python -m atif_analytics analyze ./atif --harness ATIF
 python -m unittest discover -s tests -v
 ```
 
-For harness adapters, install ATIF-evals v0.1.3 and its pinned Harbor
-dependency. The in-memory interface removes intermediate converted files.
+For harness adapters, use Python 3.12 or later and install ATIF-evals v0.1.3
+with its pinned Harbor dependency. The in-memory interface removes intermediate converted files.
 ATIF-evals v0.1.3 supplies shared normalized intervention windows. The legacy v0.1.1 conversion path remains compatible, but upgrade for shared action semantics.
 
 ```sh
-uv run --with 'atif-evals @ git+https://github.com/dramdass/atif-evals@v0.1.3' \
+uv run --no-project --isolated --python 3.12 --with 'atif-evals @ git+https://github.com/dramdass/atif-evals@v0.1.3' \
   python -m atif_analytics refresh --config ~/.config/atif-analytics/config.json
 ```
 
