@@ -1,0 +1,48 @@
+import json,unittest
+from atif_analytics.semantic import analyze_run,aggregate_semantic,validate_semantic
+
+class FakeEmbed:
+    def scores(self,texts):
+        # Supply deterministic scores to exercise context without a model download.
+        return [{"topic":["inference",.83,.18] if "GPU" in t else ["agents",.40,.01],
+                 "intent":["experimental_design",.81,.15] if "hypothesis" in t else ["other",.40,.01]} for t in texts]
+
+def run(sid,source="Claude"):
+    return {"schema_version":"ATIF-v1.8","trajectory_id":sid,"steps":[
+      {"source":"user","message":"Test this hypothesis on GPU throughput: hold the seed fixed"},
+      {"source":"agent","message":"Running a test","tool_calls":[{"function_name":"run","arguments":{"command":"pytest"}}]},
+      {"source":"user","message":"Fix the result"},
+      {"source":"agent","message":"Updated it"},
+      {"source":"user","message":"SECRET_SENTINEL"}]}
+
+class TestSemantic(unittest.TestCase):
+    def test_observable_followthrough_and_privacy(self):
+        r=analyze_run(run("private-session"),"Claude",FakeEmbed())
+        self.assertEqual(r["inputs"],3)
+        self.assertEqual(r["followthrough"]["tool_activity"],1)
+        self.assertEqual(r["followthrough"]["response_only"],1)
+        self.assertEqual(r["followthrough"]["verification_activity"],1)
+        s=aggregate_semantic([r],{"discovered":1,"processed":1})
+        self.assertNotIn("SECRET_SENTINEL",json.dumps(s))
+        self.assertNotIn("private-session",json.dumps(s))
+        validate_semantic(s)
+
+    def test_formal_method_not_generic_testing(self):
+        obj=run("formal")
+        obj["steps"][0]["message"]="Check the TLA+ model with TLC"
+        obj["steps"][1]["tool_calls"]=[{"function_name":"run","arguments":{"command":"java -cp tla2tools.jar tlc2.TLC"}}]
+        r=analyze_run(obj,"Claude",FakeEmbed())
+        self.assertEqual(r["formal"]["inputs"],1)
+        self.assertEqual(r["formal"]["sessions"],1)
+        self.assertEqual(r["formal"]["model_check_activity"],1)
+        self.assertEqual(analyze_run(run("normal"),"Claude",FakeEmbed())["formal"]["inputs"],0)
+
+    def test_history_dedup_and_no_response_measure(self):
+        history=analyze_run(run("same"),"Claude History",FakeEmbed())
+        full=analyze_run(run("same"),"Claude",FakeEmbed())
+        s=aggregate_semantic([history,full],{"discovered":2,"processed":2})
+        self.assertEqual(s["sessions"],1)
+        self.assertEqual(s["followthrough"]["history_only"],0)
+        self.assertGreater(history["followthrough"]["history_only"],0)
+        s["raw_text"]="never allowed"
+        with self.assertRaises(ValueError):validate_semantic(s)

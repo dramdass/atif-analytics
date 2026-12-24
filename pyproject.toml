@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Local-first human collaboration analytics over ATIF trajectories"
 requires-python = ">=3.11"
 license = "MIT"
+[project.optional-dependencies]
+semantic = ["sentence-transformers>=3.0"]
 [project.scripts]
 atif-analytics = "atif_analytics.cli:main"
 [build-system]

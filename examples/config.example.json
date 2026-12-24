@@ -62,5 +62,10 @@
         "~/my-explicit-human-otel-exports/*.json"
       ]
     }
-  ]
+  ],
+  "semantic": {
+    "enabled": false,
+    "python": "~/my-local-model-environment/bin/python",
+    "max_batch_bytes": 750000000
+  }
 }
