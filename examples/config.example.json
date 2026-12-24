@@ -1,0 +1,59 @@
+{
+  "state_dir": "~/.local/state/atif-analytics",
+  "max_file_bytes": 150000000,
+  "max_batch_bytes": 250000000,
+  "sources": [
+    {
+      "format": "atif",
+      "harness": "ATIF",
+      "globs": [
+        "~/my-explicit-human-trajectories/*.json"
+      ]
+    },
+    {
+      "format": "claude-session",
+      "harness": "Claude",
+      "globs": [
+        "~/.claude/projects/*/*.jsonl"
+      ],
+      "claude_history_index": "~/.claude/history.jsonl"
+    },
+    {
+      "format": "codex-session",
+      "harness": "Codex",
+      "globs": [
+        "~/.codex/sessions/*/*/*/rollout-*.jsonl"
+      ],
+      "human_facing_only": true
+    },
+    {
+      "format": "pi-session",
+      "harness": "Pi",
+      "globs": [
+        "~/.pi/agent/sessions/*/*.jsonl"
+      ]
+    },
+    {
+      "format": "gemini-session",
+      "harness": "Gemini",
+      "globs": [
+        "~/.gemini/tmp/*/chats/session-*.json",
+        "~/.gemini/tmp/*/chats/session-*.jsonl"
+      ]
+    },
+    {
+      "format": "antigravity-transcript",
+      "harness": "Antigravity",
+      "globs": [
+        "~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl"
+      ]
+    },
+    {
+      "format": "otel",
+      "harness": "OTel",
+      "globs": [
+        "~/my-explicit-human-otel-exports/*.json"
+      ]
+    }
+  ]
+}

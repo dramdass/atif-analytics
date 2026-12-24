@@ -1,0 +1,131 @@
+"""Aggregate-only CLI, incremental cache, and explicit public JSON publisher."""
+import argparse, base64, fcntl, glob, json, os, subprocess, sys, tempfile
+from pathlib import Path
+from .core import HARNESSES, aggregate, summarize_trajectory, validate_snapshot
+from .adapters import FORMATS, trajectories
+
+def atomic(path,data):
+    path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd,"w") as f:json.dump(data,f,indent=2,ensure_ascii=False);f.write("\n")
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+
+def expand_sources(config):
+    seen=set();out=[]
+    for source in config["sources"]:
+        fmt,h=source["format"],source["harness"]
+        if fmt not in FORMATS or h not in HARNESSES:raise ValueError("unsupported source")
+        # Claude history index establishes interactive session provenance. Only read session IDs.
+        ids=None
+        if source.get("claude_history_index"):
+            ids=set()
+            for line in Path(source["claude_history_index"]).expanduser().open():
+                try:
+                    sid=json.loads(line).get("sessionId")
+                    if isinstance(sid,str):ids.add(sid)
+                except (ValueError,AttributeError):pass
+        for pattern in source["globs"]:
+            for name in glob.glob(os.path.expanduser(pattern),recursive=True):
+                p=Path(name)
+                if not p.is_file() and not (fmt=="harbor-job" and p.is_dir()):continue
+                p=p.resolve()
+                if ids is not None and p.stem not in ids:continue
+                if fmt=="codex-session" and source.get("human_facing_only",False):
+                    try:
+                        with p.open() as file:
+                            origin=json.loads(file.readline()).get("payload",{}).get("source")
+                        if not isinstance(origin,str) or origin not in ("vscode","cli","desktop","exec"):continue
+                    except (OSError,ValueError,AttributeError):continue
+                key=(str(p),fmt,h)
+                if key in seen:continue
+                seen.add(key);out.append((p,fmt,h))
+    return out
+
+def refresh(config_path,limit):
+    cfg=json.loads(Path(config_path).expanduser().read_text())
+    state=Path(cfg["state_dir"]).expanduser();state.mkdir(mode=0o700,parents=True,exist_ok=True)
+    sources=expand_sources(cfg); discovered=len(sources)
+    with (state/"refresh.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        cache_path=state/"cache.json"; old=json.loads(cache_path.read_text()) if cache_path.exists() else {}
+        if old.get("version")!=1:old={"version":1,"entries":{}}
+        cache=old["entries"]
+        work=[];active={}; max_bytes=int(cfg.get("max_file_bytes",150_000_000))
+        for p,fmt,h in sources:
+            stat=p.stat();key=str(p)+"\0"+fmt+"\0"+h
+            fp=[stat.st_mtime_ns,stat.st_size]
+            entry=cache.get(key)
+            if entry and entry["fingerprint"]==fp:
+                active[key]=entry
+            elif stat.st_size>max_bytes:
+                active[key]={"fingerprint":fp,"status":"skipped","records":[]}
+            else:work.append((p,fmt,h,key,fp))
+        # Recent changes first; capped batches bound CPU load and make backfill resumable.
+        work.sort(key=lambda x:x[4][0],reverse=True)
+        bytes_used=0; jobs=0
+        for p,fmt,h,key,fp in work:
+            if jobs>=limit or (jobs and bytes_used+fp[1]>int(cfg.get("max_batch_bytes",250_000_000))):break
+            if fmt=="harbor-job": pass  # explicit only; no directory recursion by default
+            try:
+                recs=[r for obj in trajectories(p,fmt) if (r:=summarize_trajectory(obj,h))]
+                active[key]={"fingerprint":fp,"status":"processed","records":recs}
+            except Exception:
+                # A converter error may contain raw prompts or paths. Only store its count.
+                active[key]={"fingerprint":fp,"status":"failed","records":[]}
+            bytes_used+=fp[1];jobs+=1
+        status={k:sum(e["status"]==k for e in active.values()) for k in ("processed","failed","skipped")}
+        status.update(discovered=discovered,pending=discovered-len(active))
+        records=[r for e in active.values() for r in e["records"]]
+        snapshot=aggregate(records,status)
+        atomic(cache_path,{"version":1,"entries":active})
+        atomic(state/"public-snapshot.json",snapshot)
+        return snapshot
+
+def publish(snapshot,repo,user):
+    validate_snapshot(snapshot)
+    if snapshot["inputs"]==0:raise ValueError("refusing empty public snapshot")
+    if not repo.startswith(user+"/") or repo.count("/")!=1:raise ValueError("repository must be owned by the explicit publishing account")
+    token=subprocess.check_output(["gh","auth","token","--user",user],text=True).strip()
+    env={**os.environ,"GH_TOKEN":token}
+    def api(path,*args,input=None):
+        r=subprocess.run(["gh","api",path,*args],input=input,text=True,capture_output=True,env=env)
+        if r.returncode:raise RuntimeError("GitHub API request failed; verify selected account and existing public data file")
+        return json.loads(r.stdout)
+    if api("user").get("login")!=user:raise ValueError("GitHub identity mismatch")
+    path=f"repos/{repo}/contents/data/public-snapshot.json"
+    old=api(path); prev=json.loads(base64.b64decode(old["content"]))
+    if {k:v for k,v in prev.items() if k!="generated_at"}=={k:v for k,v in snapshot.items() if k!="generated_at"}:
+        return "unchanged"
+    # Never replace an earlier fuller corpus with an empty/accidentally incomplete scan.
+    if prev.get("schema")==snapshot["schema"] and snapshot["inputs"]<prev.get("inputs",0) and snapshot["coverage"]["pending"]>0:
+        return "pending backfill; previous snapshot retained"
+    body={"message":"Update aggregate ATIF analytics snapshot","sha":old["sha"],"content":base64.b64encode((json.dumps(snapshot,indent=2)+"\n").encode()).decode()}
+    api(path,"--method","PUT","--input","-",input=json.dumps(body))
+    return "published aggregate snapshot"
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest="command",required=True)
+    a=sub.add_parser("analyze",help="Read explicit ATIF files or directories")
+    a.add_argument("paths",nargs="+",type=Path);a.add_argument("--harness",choices=HARNESSES,default="ATIF")
+    r=sub.add_parser("refresh",help="Incrementally convert configured sources, aggregate, and optionally publish")
+    r.add_argument("--config",required=True);r.add_argument("--limit",type=int,default=250);r.add_argument("--publish",action="store_true")
+    c=sub.add_parser("publish",help="Publish a validated aggregate file to the configured public repo")
+    c.add_argument("snapshot",type=Path);c.add_argument("--repo",required=True);c.add_argument("--user",required=True)
+    ns=p.parse_args()
+    if ns.command=="analyze":
+        files=sorted(set(q for x in ns.paths for q in (x.glob("*.json") if x.is_dir() else [x])))
+        records=[];failed=0
+        for f in files:
+            try:records.extend(summarize_trajectory(t,ns.harness) for t in trajectories(f,"atif"))
+            except Exception:failed+=1
+        print(json.dumps(aggregate(records,{"discovered":len(files),"processed":len(files)-failed,"failed":failed}),indent=2))
+    elif ns.command=="refresh":
+        s=refresh(ns.config,max(1,ns.limit))
+        print(json.dumps({"inputs":s["inputs"],"sessions":s["sessions"],"coverage":s["coverage"]}))
+        if ns.publish:
+            cfg=json.loads(Path(ns.config).expanduser().read_text())["publish"]
+            print(publish(s,cfg["repo"],cfg["user"]))
+    else:print(publish(json.loads(ns.snapshot.read_text()),ns.repo,ns.user))

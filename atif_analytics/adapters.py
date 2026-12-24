@@ -1,0 +1,50 @@
+"""Canonical ATIF adapters. Vendor files are local inputs, never public outputs."""
+import json
+import tempfile
+from pathlib import Path
+
+FORMATS=("atif","claude-session","claude-stream","codex-session","pi-session","gemini-session","antigravity-transcript","otel","openai-chat","inspect-log","harbor-job")
+
+def antigravity(path):
+    """Project the documented transcript.jsonl, only explicit human/user and model steps.
+
+    This is a human-input-preserving ATIF projection, not a lossless tool-trace export.
+    Prefer complete ATIF or OpenInference OTLP exports when available.
+    """
+    steps=[]
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():continue
+        e=json.loads(line)
+        if not isinstance(e,dict):continue
+        if e.get("source")=="USER_EXPLICIT" and e.get("type")=="USER_INPUT":source="user"
+        elif e.get("source")=="MODEL": source="agent"
+        else:continue
+        c=e.get("content")
+        if not isinstance(c,str):continue
+        step={"step_id":len(steps)+1,"source":source,"message":c}
+        if isinstance(e.get("created_at"),str):step["timestamp"]=e["created_at"]
+        steps.append(step)
+    sid=path.parents[2].name if len(path.parents)>2 and path.name=="transcript.jsonl" else path.stem
+    return {"schema_version":"ATIF-v1.8","trajectory_id":sid,"agent":{"name":"antigravity","version":"unknown"},"steps":steps}
+
+def trajectories(path,fmt):
+    if fmt=="atif":
+        yield json.loads(path.read_text(encoding="utf-8"));return
+    if fmt=="antigravity-transcript":
+        yield antigravity(path);return
+    if fmt=="gemini-session":
+        # Use the same Harbor converter pinned by atif-evals (supports Gemini JSON and JSONL).
+        from harbor.agents.installed.gemini_cli import GeminiCli
+        with tempfile.TemporaryDirectory() as tmp:
+            g=GeminiCli(logs_dir=Path(tmp))
+            session=g._load_gemini_session(path)
+            if not session: return
+            t=g._convert_gemini_to_atif(session)
+            if t:yield t.to_json_dict()
+        return
+    if fmt not in FORMATS:raise ValueError("unknown adapter")
+    from atif_evals.convert import convert
+    # atif-evals converters are canonical. Temporary ATIF is not retained by default.
+    with tempfile.TemporaryDirectory() as tmp:
+        for out in convert(path,fmt,Path(tmp)):
+            yield json.loads(out.read_text(encoding="utf-8"))

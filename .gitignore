@@ -1,0 +1,11 @@
+__pycache__/
+.venv/
+*.pyc
+.coverage
+state/
+cache/
+logs/
+*.jsonl
+config.local.json
+.env
+.DS_Store
