@@ -9,3 +9,7 @@ logs/
 config.local.json
 .env
 .DS_Store
+
+# Private review windows belong outside this checkout.
+topic-review*/
+classification-labels.json

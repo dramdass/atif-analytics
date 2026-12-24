@@ -62,6 +62,21 @@ class TestSemantic(unittest.TestCase):
         self.assertNotIn("private-session",json.dumps(s))
         validate_semantic(s)
 
+    def test_message_only_capture_not_a_tool_followthrough_claim(self):
+        obj=run("partial")
+        obj["extra"]={"capture_kind":"message-projection","partial_capture":True}
+        r=analyze_run(obj,"Antigravity",FakeEmbed())
+        self.assertEqual(r["followthrough"]["tool_activity"],0)
+        self.assertEqual(r["followthrough"]["message_only"],2)
+        self.assertEqual(r["followthrough"]["verification_activity"],0)
+        # Old private cache records are conservatively migrated.
+        old=analyze_run(run("new"),"Claude",FakeEmbed())
+        old["harness"]="Antigravity"
+        for f in [old["followthrough"],*old["by_intent"].values()]:f.pop("message_only")
+        s=aggregate_semantic([old],{"discovered":1,"processed":1})
+        self.assertEqual(s["followthrough"]["message_only"],2)
+        self.assertEqual(s["followthrough"]["tool_activity"],0)
+
     def test_formal_method_not_generic_testing(self):
         obj=run("formal")
         obj["steps"][0]["message"]="Check the TLA+ model with TLC"
