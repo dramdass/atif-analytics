@@ -6,9 +6,9 @@ the collector. Follow-through is an observed event, not proof of causal value.
 import json,os,subprocess,hashlib,re
 from collections import Counter
 from datetime import datetime,timezone
-from .core import HARNESSES,TOPICS,human_text,text_part,topic,CONTROL,HYPOTHESIS,CORRECT,EVIDENCE,DIRECTION
+from .core import HARNESSES,TOPICS,human_text,text_part,topic,CONTROL,HYPOTHESIS,CORRECT,EVIDENCE,DIRECTION,validate_trajectory_shape
 
-CLASSIFIER="bge-small-en-v1.5-qwen4b-context-v6"
+CLASSIFIER="bge-small-en-v1.5-qwen4b-context-v7"
 SEMANTIC_TOPICS=("inference","agents","world","cloud","writing","product","career","personal","mixed","coordination","unknown")
 TOPIC_ANCHORS={
  "inference":["large language model inference serving GPU accelerator throughput and time to first token","model serving engine batching memory KV cache checkpoint cold start","benchmark capacity performance latency tokens per second model deployment"],
@@ -53,7 +53,26 @@ PUBLIC_ALIASES={
  "career":re.compile(r"\b(?:resume|résumé|cover letter|LinkedIn|portfolio|recruiter|job application|hiring|career|interview preparation|job search)\b",re.I),
  "personal":re.compile(r"\b(?:birthday|reservation|travel itinerary|restaurant|dance lesson|flight ticket|passport appointment|vacation|gift|family|personal calendar|hotel stay)\b",re.I),
 }
-QUESTION=re.compile(r"^(?:what|why|how|who|where|when|which|can you explain|does|is|are)\b",re.I)
+QUESTION=re.compile(r"^(?:what|why|how|who|where|when|which|can (?:you|u) explain|does|is|are|do (?:you|u) know)\b",re.I)
+STATUS_REQUEST=re.compile(r"^(?:(?:ok(?:ay)?|hey)[, ]+)?(?:eta\b|status\b|update (?:me|us)\b|how.s (?:it|this|the|our|your|everything)\b|how (?:is|are) (?:it|this|things|we|you|the|our)\b|how much longer\b|(?:did|have) (?:you|u) finish\b|are (?:you|u|we) done\b)",re.I)
+BRIEF_APPROVAL=re.compile(r"^(?:yes(?: please)?|y|yep|yeah|ok(?:ay)?(?: go| continue| sounds good)?|sure|agreed|approved|go(?: go)*|go ahead|go for it|do it|do that|continue(?: please)?|proceed|sounds good|please do|keep going|carry on|done|all good)[\s.!?]*$",re.I)
+EXPLICIT_OTHER=re.compile(r"^(?:thanks?(?: you)?|thx|great|nice|cool|awesome|good|perfect|amazing|wow|lol|no|nah|hello|hey|hi|good (?:morning|evening)|ok(?:ay)? thanks)[\s.!?]*$",re.I)
+PASTE_ONLY=re.compile(r"^\s*(?:\[Pasted text[^\]]+\]|<pasted_content[^>]*>\s*</pasted_content>)\s*$",re.I)
+EXPLICIT_CONSTRAINT=re.compile(r"\b(?:dont|don.t|do not|shouldn.t|must not|not just|no longer|rather than|instead of|make sure|needs to be|need to (?:only|avoid|keep)|keep (?:it|the)|remove|replace|avoid|correct|missing|wrong|fix(?:up)?|fix up|less (?:prescriptive|verbose)|too (?:long|wordy|much|many))\b",re.I)
+ARTIFACT_REQUEST=re.compile(r"^(?:(?:ok(?:ay)?|and|please|also|now)[, ]+)*(?:(?:can|could|would|will) (?:you|u|we)\s+)?(?:make|add|build|create|implement|run|deploy|file|open|copy|export|save|link|send|write|update|rewrite|install|push|commit|merge|refactor|patch|clean up|setup|set up|generate)\b",re.I)
+SCOPE_REFINEMENT=re.compile(r"^(?:and|also|now)\s+(?:for|on|in|through|under|without|only|include)\b.{3,}",re.I)
+
+def compile_private_aliases(mapping=None):
+    """Literal local taxonomy hints; never serialize private aliases to public data."""
+    if mapping is None:return {}
+    if not isinstance(mapping,dict):raise ValueError("topic_aliases must be a mapping")
+    out={}
+    for label,names in mapping.items():
+        if label not in SEMANTIC_TOPICS or label in ("unknown","mixed","coordination") or not isinstance(names,list) or any(not isinstance(n,str) or not 2<=len(n)<=100 or "\n" in n for n in names):
+            raise ValueError("invalid private topic alias")
+        if names:
+            out[label]=re.compile(r"(?<!\w)(?:"+ "|".join(re.escape(n) for n in sorted(set(names))) + r")(?!\w)",re.I)
+    return out
 
 class EmbedClient:
     def __init__(self,python):
@@ -96,13 +115,13 @@ class ResidualClient:
 def confident(score,minimum=.49,margin=.025):
     return score[1]>=minimum and score[2]>=margin
 
-def resolve_topics(texts,scores,embed=None,agent_context=None,residual=None):
+def resolve_topics(texts,scores,embed=None,agent_context=None,residual=None,private_aliases=None):
     labels=[];kinds=[]
     meaningful=set(SEMANTIC_TOPICS)-{"unknown","mixed","coordination"}
     agent_context=agent_context or [""]*len(texts)
     for text,score in zip(texts,scores):
         base=topic(text); sem=score["topic"]
-        aliases=[k for k,p in PUBLIC_ALIASES.items() if p.search(text)]
+        aliases=sorted({k for source in (PUBLIC_ALIASES,private_aliases or {}) for k,p in source.items() if p.search(text)})
         if base=="writing":
             personal_axes=[x for x in aliases if x in ("writing","product","career","personal")]
             if len(personal_axes)==1:label=personal_axes[0];kind="direct"
@@ -135,7 +154,7 @@ def resolve_topics(texts,scores,embed=None,agent_context=None,residual=None):
         contextual=dict(zip(unresolved,embed.scores(queries)))
     for i in unresolved:
         nwords=len(texts[i].split())
-        explicit_coord=bool(APPROVAL.fullmatch(texts[i].strip()) or COORDINATION.fullmatch(texts[i].strip()))
+        explicit_coord=bool(BRIEF_APPROVAL.fullmatch(texts[i].strip()) or COORDINATION.fullmatch(texts[i].strip()) or EXPLICIT_OTHER.fullmatch(texts[i].strip()) or STATUS_REQUEST.search(texts[i].strip()))
         prev=next(((original[j],i-j) for j in range(i-1,max(-1,i-21),-1) if original[j] in meaningful),None)
         nxt=next(((original[j],j-i) for j in range(i+1,min(len(original),i+21)) if original[j] in meaningful),None)
         near=Counter(x for x in original[max(0,i-20):i+21] if x in meaningful)
@@ -180,17 +199,30 @@ def resolve_topics(texts,scores,embed=None,agent_context=None,residual=None):
             if label!="unknown":labels[i]=label;kinds[i]="adjudicated"
     return labels,kinds
 
-def intent(text,score):
-    if APPROVAL.fullmatch(text.strip()):return "approval"
+def intent_move(text,score):
+    """Separate explicit procedural/other input from an honest abstention.
+
+    The legacy semantic-v2 aggregate still maps unknown to "other"; the flow
+    snapshot exposes why. Do not infer intent from adjacent topic labels.
+    """
+    text=text.strip()
+    if PASTE_ONLY.fullmatch(text) or text.startswith(("/","!","<send_user_message_question_reply>")):return "unknown"
+    if BRIEF_APPROVAL.fullmatch(text):return "approval"
+    if EXPLICIT_OTHER.fullmatch(text):return "other"
+    if STATUS_REQUEST.search(text):return "question"
     if CONTROL.search(text):return "experimental_design"
     if HYPOTHESIS.search(text):return "hypothesis"
-    if CORRECT.search(text):return "correction"
+    if CORRECT.search(text) or EXPLICIT_CONSTRAINT.search(text) or SCOPE_REFINEMENT.search(text):return "correction"
     if EVIDENCE.search(text):return "experimental_design"
     if ARCH.search(text):return "architecture"
-    if DIRECTION.search(text):return "implementation"
+    if DIRECTION.search(text) or ARTIFACT_REQUEST.search(text):return "implementation"
     if QUESTION.search(text):return "question"
-    if len(text.split())>=4 and confident(score,.51,.032):return score[0]
-    return "other"
+    if len(text.split())>=4 and confident(score,.51,.032) and score[0] in INTENTS and score[0]!="other":return score[0]
+    return "unknown"
+
+def intent(text,score):
+    move=intent_move(text,score)
+    return "other" if move=="unknown" else move
 
 def outcome(steps):
     agent=[s for s in steps if isinstance(s,dict) and s.get("source")=="agent"]
@@ -203,7 +235,26 @@ def outcome(steps):
         return "tool_activity",bool(verify)
     return ("response_only" if agent else "no_response"),False
 
-def analyze_run(obj,harness,embed,residual=None,detail_sink=None):
+def interaction_windows(obj,capture,indices):
+    """Use shared ATIF-evals windows; preserve standalone direct ATIF support."""
+    try:
+        from atif_evals.interaction import iter_windows
+    except ImportError:
+        # The v0.1.1 converter may remain installed. Keep the same exclusive
+        # states and bounds; use shared implementation when available.
+        from types import SimpleNamespace
+        steps=obj["steps"]
+        for ordinal,i in enumerate(indices):
+            end=indices[ordinal+1] if ordinal+1<len(indices) else len(steps)
+            if capture!="full":action="not_observable"
+            else:
+                o,ver=outcome(steps[i+1:end]);action="verification_like" if ver else o
+            yield SimpleNamespace(ordinal=ordinal,step_index=i,end_index=end,next_step_index=indices[ordinal+1] if ordinal+1<len(indices) else None,capture=capture,action=action)
+    else:
+        yield from iter_windows(obj,capture=capture,user_step_indices=indices)
+
+def analyze_run(obj,harness,embed,residual=None,detail_sink=None,private_aliases=None):
+    validate_trajectory_shape(obj)
     sid=obj.get("trajectory_id") or obj.get("session_id")
     if not sid or harness not in HARNESSES:raise ValueError("invalid trajectory")
     steps=obj["steps"]; indexed=[(i,t) for i,s in enumerate(steps) if isinstance(s,dict) and (t:=human_text(s))]
@@ -214,19 +265,24 @@ def analyze_run(obj,harness,embed,residual=None,detail_sink=None):
         previous=indexed[j-1][0] if j else -1
         messages=[text_part(st.get("message")) for st in steps[previous+1:i] if isinstance(st,dict) and st.get("source")=="agent"]
         agent_context.append(" ".join(x for x in messages if x)[-1400:])
-    labels,kinds=resolve_topics(texts,scores,embed,agent_context,residual)
-    intents=[intent(t,s["intent"]) for t,s in zip(texts,scores)]
+    labels,kinds=resolve_topics(texts,scores,embed,agent_context,residual,private_aliases)
+    moves=[intent_move(t,s["intent"]) for t,s in zip(texts,scores)]
+    intents=["other" if m=="unknown" else m for m in moves]
     capture=(obj.get("extra") or {}).get("capture_kind")
     history=harness=="Claude History" or capture=="human-input-history"
-    partial=harness=="Antigravity" or bool((obj.get("extra") or {}).get("partial_capture"))
+    partial=harness=="Antigravity" or capture=="message-projection" or bool((obj.get("extra") or {}).get("partial_capture"))
+    capture_kind="history_only" if history else "message_only" if partial else "full"
+    windows=list(interaction_windows(obj,capture_kind,[i for i,_ in indexed]))
+    from .flow import record_paths
+    flow=record_paths(capture_kind,moves,[w.action for w in windows])
     if detail_sink is not None:
-        detail_sink.extend({"ordinal":j,"step_index":i,"topic":label,"resolution":kind}
+        detail_sink.extend({"ordinal":j,"step_index":i,"topic":label,"resolution":kind,"intent":moves[j]}
                            for j,((i,_),label,kind) in enumerate(zip(indexed,labels,kinds)))
     formal=Counter({k:0 for k in FORMAL_KEYS})
     follow=Counter({k:0 for k in FOLLOW})
     by_intent={k:Counter({q:0 for q in FOLLOW}) for k in INTERVENTIONS}
-    for j,((i,text),kind) in enumerate(zip(indexed,intents)):
-        end=indexed[j+1][0] if j+1<len(indexed) else len(steps)
+    for j,((i,text),kind,w) in enumerate(zip(indexed,intents,windows)):
+        end=w.end_index
         if FORMAL.search(text):
             formal["inputs"]+=1
             formal["sessions"]=1
@@ -235,11 +291,12 @@ def analyze_run(obj,harness,embed,residual=None,detail_sink=None):
                 calls=[c for st in steps[i+1:end] if isinstance(st,dict) and st.get("source")=="agent" for c in (st.get("tool_calls") or [])]
                 if any(FORMAL_TOOL.search(json.dumps(c,default=str)[:8000]) for c in calls):formal["model_check_activity"]+=1
         if kind not in INTERVENTIONS:continue
-        o,ver=("history_only",False) if history else ("message_only",False) if partial else outcome(steps[i+1:end])
+        ver=w.action=="verification_like"
+        o=capture_kind if w.action=="not_observable" else "tool_activity" if ver else w.action
         follow[o]+=1;by_intent[kind][o]+=1
         if ver:follow["verification_activity"]+=1;by_intent[kind]["verification_activity"]+=1
     key=hashlib.sha256((("Claude" if harness=="Claude History" else harness)+"\0"+str(sid)).encode()).hexdigest()
-    return {"id":key,"harness":harness,"inputs":len(texts),"turn_index":[{"topic":label,"resolution":kind} for label,kind in zip(labels,kinds)],"topics":dict(Counter(labels)),"resolution":dict(Counter(kinds)),"intents":dict(Counter(intents)),"followthrough":dict(follow),"formal":dict(formal),"by_intent":{k:dict(v) for k,v in by_intent.items()}}
+    return {"id":key,"harness":harness,"inputs":len(texts),"turn_index":[{"topic":label,"resolution":kind,"intent":m} for label,kind,m in zip(labels,kinds,moves)],"topics":dict(Counter(labels)),"resolution":dict(Counter(kinds)),"intents":dict(Counter(intents)),"followthrough":dict(follow),"formal":dict(formal),"by_intent":{k:dict(v) for k,v in by_intent.items()},"capture":capture_kind,"flow":flow}
 
 def migrate_capture_contract(record):
     """Upgrade v1 aggregate-cache records without changing any topic predictions."""
@@ -252,15 +309,21 @@ def migrate_capture_contract(record):
                     counts[key]=0
     return record
 
-def aggregate_semantic(records,coverage):
+def dedup_semantic(records):
+    """Choose one record per shared identity, independent of source list order."""
     dedup={}
+    def rank(x):
+        capture=x.get("capture","history_only" if x["harness"]=="Claude History" else "message_only" if x["harness"]=="Antigravity" else "full")
+        return ({"history_only":0,"message_only":1,"full":2}[capture],x["inputs"],bool(x.get("flow")),hashlib.sha256(json.dumps(x,sort_keys=True,separators=(",",":")).encode()).hexdigest())
     for r in records:
         if not r:continue
         r=migrate_capture_contract(r)
         old=dedup.get(r["id"])
-        rank=lambda x:(x["harness"]!="Claude History",x["inputs"])
         if old is None or rank(r)>rank(old):dedup[r["id"]]=r
-    rows=list(dedup.values()); counts=Counter(); sess=Counter()
+    return [dedup[k] for k in sorted(dedup)]
+
+def aggregate_semantic(records,coverage):
+    rows=dedup_semantic(records); counts=Counter(); sess=Counter()
     for r in rows:counts[r["harness"]]+=r["inputs"];sess[r["harness"]]+=1
     def sumfield(field,keys):return {k:sum(r[field].get(k,0) for r in rows) for k in keys}
     s={"schema":"atif-analytics/semantic-v2","classifier":CLASSIFIER,"generated_at":datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00","Z"),"inputs":sum(counts.values()),"sessions":len(rows),"topics":sumfield("topics",SEMANTIC_TOPICS),"resolution":sumfield("resolution",RESOLUTION),"intents":sumfield("intents",INTENTS),"followthrough":sumfield("followthrough",FOLLOW),"formal":sumfield("formal",FORMAL_KEYS),"by_intent":{k:{q:sum(r["by_intent"][k].get(q,0) for r in rows) for q in FOLLOW} for k in INTERVENTIONS},"sources":[{"harness":h,"inputs":counts[h],"sessions":sess[h]} for h in HARNESSES if h in counts],"coverage":{k:int(coverage.get(k,0)) for k in ("discovered","processed","failed","skipped","pending")}}

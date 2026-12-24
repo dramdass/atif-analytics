@@ -1,0 +1,117 @@
+{
+  "schema": "atif-analytics/semantic-v2",
+  "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "inputs": 78,
+  "sessions": 27,
+  "topics": {
+    "inference": 40,
+    "agents": 18,
+    "world": 0,
+    "cloud": 0,
+    "writing": 0,
+    "product": 0,
+    "career": 0,
+    "personal": 0,
+    "mixed": 0,
+    "coordination": 0,
+    "unknown": 20
+  },
+  "resolution": {
+    "direct": 14,
+    "context": 44,
+    "adjudicated": 0,
+    "mixed": 0,
+    "unresolved": 20
+  },
+  "intents": {
+    "hypothesis": 8,
+    "experimental_design": 12,
+    "correction": 8,
+    "architecture": 0,
+    "implementation": 21,
+    "question": 8,
+    "approval": 14,
+    "other": 7
+  },
+  "followthrough": {
+    "tool_activity": 17,
+    "response_only": 8,
+    "no_response": 6,
+    "history_only": 6,
+    "message_only": 12,
+    "verification_activity": 9
+  },
+  "formal": {
+    "inputs": 0,
+    "sessions": 0,
+    "history_only": 0,
+    "model_check_activity": 0
+  },
+  "by_intent": {
+    "hypothesis": {
+      "tool_activity": 8,
+      "response_only": 0,
+      "no_response": 0,
+      "history_only": 0,
+      "message_only": 0,
+      "verification_activity": 8
+    },
+    "experimental_design": {
+      "tool_activity": 0,
+      "response_only": 0,
+      "no_response": 0,
+      "history_only": 6,
+      "message_only": 6,
+      "verification_activity": 0
+    },
+    "correction": {
+      "tool_activity": 8,
+      "response_only": 0,
+      "no_response": 0,
+      "history_only": 0,
+      "message_only": 0,
+      "verification_activity": 0
+    },
+    "architecture": {
+      "tool_activity": 0,
+      "response_only": 0,
+      "no_response": 0,
+      "history_only": 0,
+      "message_only": 0,
+      "verification_activity": 0
+    },
+    "implementation": {
+      "tool_activity": 1,
+      "response_only": 8,
+      "no_response": 6,
+      "history_only": 0,
+      "message_only": 6,
+      "verification_activity": 1
+    }
+  },
+  "sources": [
+    {
+      "harness": "Claude History",
+      "inputs": 18,
+      "sessions": 6
+    },
+    {
+      "harness": "Antigravity",
+      "inputs": 12,
+      "sessions": 6
+    },
+    {
+      "harness": "ATIF",
+      "inputs": 48,
+      "sessions": 15
+    }
+  ],
+  "coverage": {
+    "discovered": 27,
+    "processed": 27,
+    "failed": 0,
+    "skipped": 0,
+    "pending": 0
+  }
+}

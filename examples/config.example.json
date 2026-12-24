@@ -67,6 +67,9 @@
     "enabled": false,
     "python": "~/my-local-model-environment/bin/python",
     "max_batch_bytes": 750000000,
+    "flow_min_count": 5,
+    "publish_paired": false,
+    "topic_aliases": {},
     "residual": {
       "enabled": false,
       "python": "~/my-local-mlx-environment/bin/python",
