@@ -112,6 +112,8 @@ def main():
     a.add_argument("paths",nargs="+",type=Path);a.add_argument("--harness",choices=HARNESSES,default="ATIF")
     r=sub.add_parser("refresh",help="Incrementally convert configured sources, aggregate, and optionally publish")
     r.add_argument("--config",required=True);r.add_argument("--limit",type=int,default=250);r.add_argument("--publish",action="store_true")
+    sr=sub.add_parser("semantic-refresh",help="Run offline semantic analytics over the configured sources")
+    sr.add_argument("--config",required=True);sr.add_argument("--limit",type=int,default=250);sr.add_argument("--publish",action="store_true")
     c=sub.add_parser("publish",help="Publish a validated aggregate file to the configured public repo")
     c.add_argument("snapshot",type=Path);c.add_argument("--repo",required=True);c.add_argument("--user",required=True)
     ns=p.parse_args()
@@ -128,4 +130,16 @@ def main():
         if ns.publish:
             cfg=json.loads(Path(ns.config).expanduser().read_text())["publish"]
             print(publish(s,cfg["repo"],cfg["user"]))
+        regular_config=json.loads(Path(ns.config).expanduser().read_text())
+        if regular_config.get("semantic",{}).get("enabled"):
+            run_semantic(ns.config,ns.limit,ns.publish)
+    elif ns.command=="semantic-refresh":run_semantic(ns.config,ns.limit,ns.publish)
     else:print(publish(json.loads(ns.snapshot.read_text()),ns.repo,ns.user))
+
+def run_semantic(config,limit,do_publish):
+    from .semantic_runner import refresh_semantic,publish_semantic
+    s=refresh_semantic(config,max(1,limit))
+    print(json.dumps({"semantic_inputs":s["inputs"],"semantic_sessions":s["sessions"],"coverage":s["coverage"]}))
+    if do_publish:
+        cfg=json.loads(Path(config).expanduser().read_text())["publish"]
+        print(publish_semantic(s,cfg["repo"],cfg["user"]))

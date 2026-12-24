@@ -72,3 +72,46 @@ python -m atif_analytics refresh --config ~/.config/atif-analytics/config.json -
 - Use separate archived snapshots for different collection methods instead of claiming a comparable longitudinal trend.
 
 Test fixtures are synthetic. Never commit production trajectories, source paths, credentials or private conversation text.
+
+## Semantic collaboration analysis (optional)
+
+The semantic module combines deterministic topic cues with local BGE
+embeddings and conservative within-session context. It measures eight
+exclusive user intent categories, including hypotheses, experiment design,
+corrections, architectural decisions and implementation requests.
+
+Install the optional `semantic` dependencies in a local Python environment
+and pre-cache `BAAI/bge-small-en-v1.5` at revision
+`5c38ec7c405ec4b44b94cc5a9bb96e735b38267a`. Configure its Python executable
+under `semantic.python` in the private config, then enable the module. The
+model worker enforces offline mode and does not save embeddings or prompts.
+MPS is used when available, otherwise CPU. It receives text over local pipes.
+
+```sh
+python -m atif_analytics semantic-refresh --config ~/.config/atif-analytics/config.json
+```
+
+The scheduled `refresh` command runs this optional module after the standard
+aggregate refresh; `--publish` updates `data/semantic-snapshot.json` only
+when the scan is complete. The semantic cache stores only per-session
+counts and private hashed identities. Partial scans are resumable. Tests
+use synthetic trajectories and a fake embedding scorer, no model download.
+
+Topic categories use rule cues or the mean of the highest two cosine
+similarities to fixed semantic anchors. Low-margin classifications abstain.
+Short unresolved inputs inherit a topic from coherent surrounding or session-level turns, or an immediately preceding classified topic for terse follow-ups. Context-attributed topics remain separately counted. Intent categories use explicit markers first,
+then confidence-filtered embedding similarities. Explicit approvals and continuations are separate from substantive interventions. These thresholds are
+heuristics; they are not calibrated to human judgments on this corpus.
+
+For each intervention, the next recorded agent turns before the next human
+input determine whether tool activity, a response without tools, or no
+response appears. Verification-like tool invocations are a subset of tool
+activity. They do not establish test success. History-only trajectories are
+separate from cases with an observed response window. Counts indicate
+observable follow-through, not acceptance, originality, outcome quality, or
+the causal value of an individual prompt. The website shows the denominators
+and the unresolved topic fraction.
+
+The formal-methods screen counts explicit references to model checking, TLA+, temporal logic, proof obligations and related methods. A recorded model-checking tool invocation is separate from generic testing and does not prove the checker passed. The metric counts prompts and sessions, not unique proofs.
+
+No model API, telemetry, or raw text is sent to a remote service.
