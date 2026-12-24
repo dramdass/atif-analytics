@@ -1,29 +1,29 @@
 {
   "schema": "atif-analytics/v1",
   "classifier": "local-rules-v1",
-  "generated_at": "2026-12-24T03:32:05Z",
-  "inputs": 2787,
-  "sessions": 204,
-  "first_date": "2026-11-30",
+  "generated_at": "2026-12-24T03:38:41Z",
+  "inputs": 14926,
+  "sessions": 371,
+  "first_date": "2026-03-31",
   "last_date": "2026-12-24",
   "topics": {
-    "inference": 696,
-    "agents": 762,
-    "world": 88,
-    "cloud": 89,
-    "writing": 121,
-    "mixed": 119,
-    "unknown": 912
+    "inference": 2693,
+    "agents": 2804,
+    "world": 748,
+    "cloud": 454,
+    "writing": 595,
+    "mixed": 285,
+    "unknown": 7347
   },
   "steering": {
-    "correction": 260,
-    "direction": 226,
-    "evidence": 425,
-    "hypothesis": 24
+    "correction": 947,
+    "direction": 1523,
+    "evidence": 656,
+    "hypothesis": 288
   },
   "strict_controls": {
-    "inputs": 56,
-    "sessions": 28
+    "inputs": 77,
+    "sessions": 37
   },
   "sources": [
     {
@@ -32,8 +32,13 @@
       "sessions": 45
     },
     {
+      "harness": "Claude History",
+      "inputs": 12138,
+      "sessions": 167
+    },
+    {
       "harness": "Codex",
-      "inputs": 884,
+      "inputs": 885,
       "sessions": 152
     },
     {
@@ -48,8 +53,8 @@
     }
   ],
   "coverage": {
-    "discovered": 222,
-    "processed": 220,
+    "discovered": 223,
+    "processed": 221,
     "failed": 0,
     "skipped": 2,
     "pending": 0
