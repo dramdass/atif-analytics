@@ -105,7 +105,7 @@ def aggregate(records,coverage):
 def validate_snapshot(s):
     """Reject arbitrary keys, paths, identifiers, prose or inconsistent counts before publishing."""
     def count(x):return type(x) is int and x>=0
-    def require(condition): 
+    def require(condition):
         if not condition:raise ValueError("invalid public snapshot")
     require(type(s) is dict and set(s)=={"schema","classifier","generated_at","inputs","sessions","first_date","last_date","topics","steering","strict_controls","sources","coverage"})
     require(s["schema"]=="atif-analytics/v1" and s["classifier"]=="local-rules-v1")
