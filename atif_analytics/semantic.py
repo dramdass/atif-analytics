@@ -8,14 +8,17 @@ from collections import Counter
 from datetime import datetime,timezone
 from .core import HARNESSES,TOPICS,human_text,text_part,topic,CONTROL,HYPOTHESIS,CORRECT,EVIDENCE,DIRECTION
 
-CLASSIFIER="bge-small-en-v1.5-context-v4"
-SEMANTIC_TOPICS=(*TOPICS[:-1],"coordination","unknown")
+CLASSIFIER="bge-small-en-v1.5-qwen4b-context-v6"
+SEMANTIC_TOPICS=("inference","agents","world","cloud","writing","product","career","personal","mixed","coordination","unknown")
 TOPIC_ANCHORS={
  "inference":["large language model inference serving GPU accelerator throughput and time to first token","model serving engine batching memory KV cache checkpoint cold start","benchmark capacity performance latency tokens per second model deployment"],
  "agents":["AI agent evaluation harness trajectory grading verifier tool calls and task success","LLM agents reinforcement learning finetuning post-training reasoning benchmark","coding agents agent orchestration workflows model judges and evaluation methodology"],
  "world":["world model memory state transitions planning and interactive prediction","game agent spatial reasoning hidden state ARC environment object permanence","episodic memory latent dynamics observation action world simulation"],
  "cloud":["cloud infrastructure Kubernetes Crossplane security networking identity control plane","distributed system reconciler API cloud service deployment and infrastructure","cybersecurity policy IAM role access control storage networking Kubernetes"],
- "writing":["writing blog editing technical prose resume job hiring portfolio website","product planning consultancy customer communication personal travel and family","draft email improve wording presentation explain design document"],
+ "writing":["writing and editing prose technical documents blog posts articles and papers","rewrite text improve grammar wording tone structure clarity and remove filler","draft email report design document presentation narrative and copy"],
+ "product":["product strategy user problems features requirements roadmap and design","startup idea commercial product market positioning go to market customer adoption","product pricing consultancy business model prioritization product launch"],
+ "career":["job applications resume CV cover letter recruiter hiring interview and career direction","professional portfolio personal website professional accomplishments engineering role","professional network employment compensation job search career development"],
+ "personal":["personal life family gifts travel reservations restaurants hobbies and events","appointments personal calendar home errands personal expenses finance and holiday plans","poetry and leisure relationships shopping personal logistics and celebrations"],
  "coordination":["yes okay continue do it thanks","status update when will it finish is this done","general coordination acknowledgement scheduling a task proceeding with a choice"],
  "other":["unrelated standalone text with no clear subject","unclear or malformed reference without meaningful context","noninterpretable text or insufficient information"],
 }
@@ -31,7 +34,7 @@ INTENT_ANCHORS={
 }
 INTENTS=tuple(INTENT_ANCHORS)
 INTERVENTIONS=("hypothesis","experimental_design","correction","architecture","implementation")
-RESOLUTION=("direct","context","mixed","unresolved")
+RESOLUTION=("direct","context","adjudicated","mixed","unresolved")
 FOLLOW=("tool_activity","response_only","no_response","history_only","verification_activity")
 FORMAL_KEYS=("inputs","sessions","history_only","model_check_activity")
 FORMAL=re.compile(r"\b(?:TLA\+(?=\W|$)|TLC(?: model checker)?|PlusCal|Apalache|formal (?:verification|methods|specification|proof|model)|model.check(?:ing|er)|temporal logic|safety propert(?:y|ies)|liveness propert(?:y|ies)|SMT solver|Z3 solver|Dafny|Coq|Lean theorem|bounded model checking|proof obligation|counterexample trace|state.space exploration)(?=\W|$)",re.I)
@@ -45,7 +48,10 @@ PUBLIC_ALIASES={
  "agents":re.compile(r"\b(?:OutcomeRouter|ATIF.evals|Open Harness Bench|AgentFleet|Harbor benchmark|Inspect eval|EGM|RLHF|LoRA|SFT|GRPO|post.training)\b",re.I),
  "world":re.compile(r"\b(?:BioBrain|ARC.AGI|world model|Spelke|active inference|hidden state|object permanence|sensorimotor)\b",re.I),
  "cloud":re.compile(r"\b(?:Crossplane|Tanzu|vSphere|AppDefense|Project Pacific|Kubernetes|eBPF|hypervisor|Cloudflare)\b",re.I),
- "writing":re.compile(r"\b(?:resume|cover letter|LinkedIn|portfolio|birthday|reservation|travel itinerary|consultancy|consulting|restaurant|dance lesson)\b",re.I),
+ "writing":re.compile(r"\b(?:blog post|writing style|copyediting|prose|deslop|copy edit|draft email|rewrite the text|article draft)\b",re.I),
+ "product":re.compile(r"\b(?:product strategy|product design|product requirements|PRD|MVP|launch strategy|roadmap|go.to.market|business model|product pricing|customer discovery|user research|startup|consultancy)\b",re.I),
+ "career":re.compile(r"\b(?:resume|résumé|cover letter|LinkedIn|portfolio|recruiter|job application|hiring|career|interview preparation|job search)\b",re.I),
+ "personal":re.compile(r"\b(?:birthday|reservation|travel itinerary|restaurant|dance lesson|flight ticket|passport appointment|vacation|gift|family|personal calendar|hotel stay)\b",re.I),
 }
 QUESTION=re.compile(r"^(?:what|why|how|who|where|when|which|can you explain|does|is|are)\b",re.I)
 
@@ -68,17 +74,42 @@ class EmbedClient:
         self.child.stdin.close()
         self.child.wait(timeout=20)
 
+class ResidualClient:
+    def __init__(self,python,model_path):
+        env={**os.environ,"HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","TOKENIZERS_PARALLELISM":"false"}
+        self.child=subprocess.Popen([os.path.expanduser(python),"-m","atif_analytics.residual_worker",os.path.expanduser(model_path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,env=env)
+        if json.loads(self.child.stdout.readline()).get("ready") is not True:raise RuntimeError("local residual model unavailable")
+    def classify(self,texts):
+        if not texts:return []
+        out=[]
+        for i in range(0,len(texts),64):
+            chunk=texts[i:i+64]
+            self.child.stdin.write(json.dumps(chunk)+"\n");self.child.stdin.flush()
+            result=json.loads(self.child.stdout.readline())
+            if not isinstance(result,list) or len(result)!=len(chunk) or not all(x in SEMANTIC_TOPICS for x in result):raise RuntimeError("local adjudication failed")
+            out.extend(result)
+        return out
+    def close(self):
+        self.child.stdin.close()
+        self.child.wait(timeout=20)
+
 def confident(score,minimum=.49,margin=.025):
     return score[1]>=minimum and score[2]>=margin
 
-def resolve_topics(texts,scores,embed=None,agent_context=None):
+def resolve_topics(texts,scores,embed=None,agent_context=None,residual=None):
     labels=[];kinds=[]
     meaningful=set(SEMANTIC_TOPICS)-{"unknown","mixed","coordination"}
     agent_context=agent_context or [""]*len(texts)
     for text,score in zip(texts,scores):
         base=topic(text); sem=score["topic"]
         aliases=[k for k,p in PUBLIC_ALIASES.items() if p.search(text)]
-        if base not in ("unknown","mixed"):label=base;kind="direct"
+        if base=="writing":
+            personal_axes=[x for x in aliases if x in ("writing","product","career","personal")]
+            if len(personal_axes)==1:label=personal_axes[0];kind="direct"
+            elif len(personal_axes)>1 and (sem[0] not in personal_axes or not confident(sem,.49,.022)):label="mixed";kind="mixed"
+            elif sem[0] in ("writing","product","career","personal") and confident(sem,.49,.018):label=sem[0];kind="direct"
+            else:label="unknown";kind="unresolved"
+        elif base not in ("unknown","mixed"):label=base;kind="direct"
         elif len(aliases)==1:label=aliases[0];kind="direct"
         elif len(text.split())>=4 and confident(sem,.49,.022) and sem[0] in meaningful:
             label=sem[0];kind="direct"
@@ -136,6 +167,17 @@ def resolve_topics(texts,scores,embed=None,agent_context=None):
         if chosen:labels[i]=chosen;kinds[i]="context"
         elif explicit_coord or (nwords<=10 and sem[0]=="coordination" and confident(sem,.58,.06)):
             labels[i]="coordination";kinds[i]="direct"
+    remaining=[i for i,x in enumerate(labels) if x=="unknown"]
+    if residual and remaining:
+        records=[]
+        for i in remaining:
+            prior=" ".join(texts[j][:350] for j in range(max(0,i-3),i))
+            after=" ".join(texts[j][:240] for j in range(i+1,min(len(texts),i+3)))
+            text=texts[i]
+            focus=text[:1700]+(" "+text[-700:] if len(text)>2400 else "")
+            records.append("Current human input: "+focus+"\nEarlier human inputs: "+prior+"\nPrevious agent prose: "+agent_context[i][:700]+"\nLater human inputs: "+after)
+        for i,label in zip(remaining,residual.classify(records)):
+            if label!="unknown":labels[i]=label;kinds[i]="adjudicated"
     return labels,kinds
 
 def intent(text,score):
@@ -161,7 +203,7 @@ def outcome(steps):
         return "tool_activity",bool(verify)
     return ("response_only" if agent else "no_response"),False
 
-def analyze_run(obj,harness,embed):
+def analyze_run(obj,harness,embed,residual=None):
     sid=obj.get("trajectory_id") or obj.get("session_id")
     if not sid or harness not in HARNESSES:raise ValueError("invalid trajectory")
     steps=obj["steps"]; indexed=[(i,t) for i,s in enumerate(steps) if isinstance(s,dict) and (t:=human_text(s))]
@@ -172,7 +214,7 @@ def analyze_run(obj,harness,embed):
         previous=indexed[j-1][0] if j else -1
         messages=[text_part(st.get("message")) for st in steps[previous+1:i] if isinstance(st,dict) and st.get("source")=="agent"]
         agent_context.append(" ".join(x for x in messages if x)[-1400:])
-    labels,kinds=resolve_topics(texts,scores,embed,agent_context)
+    labels,kinds=resolve_topics(texts,scores,embed,agent_context,residual)
     intents=[intent(t,s["intent"]) for t,s in zip(texts,scores)]
     formal=Counter({k:0 for k in FORMAL_KEYS})
     follow=Counter({k:0 for k in FOLLOW})
@@ -217,6 +259,7 @@ def validate_semantic(s):
     req(count(s["inputs"]) and count(s["sessions"]) and s["sessions"]<=s["inputs"])
     for k,ks in (("topics",SEMANTIC_TOPICS),("resolution",RESOLUTION),("intents",INTENTS)):
         table(s[k],ks);req(sum(s[k].values())==s["inputs"])
+    req(s["topics"]["unknown"]==s["resolution"]["unresolved"])
     table(s["formal"],FORMAL_KEYS)
     req(s["formal"]["inputs"]<=s["inputs"] and s["formal"]["sessions"]<=min(s["formal"]["inputs"],s["sessions"]) and s["formal"]["history_only"]+s["formal"]["model_check_activity"]<=s["formal"]["inputs"])
     table(s["followthrough"],FOLLOW)

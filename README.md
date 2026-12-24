@@ -75,7 +75,7 @@ Test fixtures are synthetic. Never commit production trajectories, source paths,
 
 ## Semantic collaboration analysis (optional)
 
-The semantic module combines deterministic topic cues with local BGE
+The semantic module separates writing and communication, product strategy, career and portfolio, and personal logistics; the original rule-only study retains its historic coarse taxonomy. It combines deterministic topic cues with local BGE
 embeddings and conservative within-session context. It measures eight
 exclusive user intent categories, including hypotheses, experiment design,
 corrections, architectural decisions and implementation requests.
@@ -99,7 +99,7 @@ use synthetic trajectories and a fake embedding scorer, no model download.
 
 Topic categories use rule cues or the mean of the highest two cosine
 similarities to fixed semantic anchors. Low-margin classifications abstain.
-A second embedding pass uses neighboring human turns and prior agent prose (never tool arguments or observations), supplemented by public project-name cues and coherent local/session-level labels. Terse follow-ups may inherit nearby subjects. Interdisciplinary sessions are marked mixed when two topics have substantial support. Standalone greetings, status and approvals without subject context are marked coordination rather than assigned an invented technical topic. Context-attributed topics remain explicitly counted. Intent categories use explicit markers first,
+A second embedding pass uses neighboring human turns and prior agent prose (never tool arguments or observations), supplemented by public project-name cues and coherent local/session-level labels. Terse follow-ups may inherit nearby subjects. Interdisciplinary sessions are marked mixed when two topics have substantial support. Standalone greetings, status and approvals without subject context are marked coordination rather than assigned an invented technical topic. Context-attributed topics remain explicitly counted. For residual ambiguous inputs, an optional offline MLX worker uses the locally cached Qwen3-4B-Instruct-2507-4bit model (revision `50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b`) to choose a closed topic label twice with permuted options. Only consensus is accepted, and these inputs are counted separately as model-adjudicated. Disagreement, unsupported output or insufficient evidence remains unresolved. This is not calibrated confidence. Configure `semantic.residual.python` and `semantic.residual.model_path` to an installed `mlx-lm` environment and local model directory; no download or network calls occur at runtime. Intent categories use explicit markers first,
 then confidence-filtered embedding similarities. Explicit approvals and continuations are separate from substantive interventions. These thresholds are
 heuristics; they are not calibrated to human judgments on this corpus.
 

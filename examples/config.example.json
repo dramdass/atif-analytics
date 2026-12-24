@@ -66,6 +66,11 @@
   "semantic": {
     "enabled": false,
     "python": "~/my-local-model-environment/bin/python",
-    "max_batch_bytes": 750000000
+    "max_batch_bytes": 750000000,
+    "residual": {
+      "enabled": false,
+      "python": "~/my-local-mlx-environment/bin/python",
+      "model_path": "~/my-local-Qwen3-4B-Instruct-2507-4bit"
+    }
   }
 }

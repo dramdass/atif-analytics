@@ -1,5 +1,6 @@
 import json,unittest
 from atif_analytics.semantic import analyze_run,aggregate_semantic,validate_semantic,resolve_topics
+from atif_analytics.residual_worker import LABELS,ORDERS,decode_answer,consensus
 
 class FakeEmbed:
     def scores(self,texts):
@@ -16,6 +17,28 @@ def run(sid,source="Claude"):
       {"source":"user","message":"SECRET_SENTINEL"}]}
 
 class TestSemantic(unittest.TestCase):
+    def test_residual_adjudicator_requires_agreement(self):
+        self.assertEqual(decode_answer("A",LABELS),"inference")
+        self.assertEqual(decode_answer("H",ORDERS[1]),"inference")
+        self.assertEqual(consensus("agents","world"),"unknown")
+        self.assertEqual(consensus("inference","inference"),"inference")
+        self.assertEqual(decode_answer("the answer is A",LABELS),"unknown")
+
+    def test_residual_layer_does_not_hide_abstention(self):
+        class FakeResidual:
+            def classify(self,records):return ["cloud","unknown"]
+        inert={"topic":["other",.61,.1],"intent":["other",.65,.1]}
+        labels,kinds=resolve_topics(["ambiguous first","ambiguous second"],[inert,inert],residual=FakeResidual())
+        self.assertEqual(labels,["cloud","unknown"])
+        self.assertEqual(kinds,["adjudicated","unresolved"])
+
+    def test_writing_product_career_personal_split(self):
+        # These formerly occupied the same coarse writing bucket.
+        scores=[{"topic":["other",.50,.01],"intent":["other",.50,.01]}]*4
+        labels,kinds=resolve_topics(["Revise the blog post prose","Define the product design roadmap","Update my resume and cover letter","Reserve a restaurant for her birthday"],scores)
+        self.assertEqual(labels,["writing","product","career","personal"])
+        self.assertEqual(kinds,["direct"]*4)
+
     def test_context_does_not_invent_a_topic(self):
         inert={"topic":["other",.61,.1],"intent":["other",.65,.1]}
         labels,kinds=resolve_topics(["Modelplane GPU inference", "yes", "continue"],[{"topic":["inference",.8,.2],"intent":["other",.5,.01]},inert,inert])

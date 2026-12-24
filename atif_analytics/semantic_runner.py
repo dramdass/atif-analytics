@@ -3,7 +3,7 @@ import base64,fcntl,json,os,subprocess
 from pathlib import Path
 from .cli import atomic,expand_sources
 from .adapters import trajectories
-from .semantic import CLASSIFIER,EmbedClient,analyze_run,aggregate_semantic,validate_semantic
+from .semantic import CLASSIFIER,EmbedClient,ResidualClient,analyze_run,aggregate_semantic,validate_semantic
 
 def refresh_semantic(config_path,limit=250):
     cfg=json.loads(Path(config_path).expanduser().read_text())
@@ -29,13 +29,16 @@ def refresh_semantic(config_path,limit=250):
         # History projection is large in turns but small on disk. Schedule
         # other recent changes after it, and resume incomplete scans.
         work.sort(key=lambda x:x[1]!="claude-history")
-        model=None; used=0;jobs=0
+        model=None; residual=None;used=0;jobs=0
         try:
-            if work:model=EmbedClient(options["python"])
+            if work:
+                model=EmbedClient(options["python"])
+                ro=options.get("residual",{})
+                if ro.get("enabled"):residual=ResidualClient(ro["python"],ro["model_path"])
             for p,fmt,h,key,fp in work:
                 if jobs>=limit or (jobs and used+fp[1]>int(options.get("max_batch_bytes",750000000))):break
                 try:
-                    records=[r for obj in trajectories(p,fmt) if (r:=analyze_run(obj,h,model))]
+                    records=[r for obj in trajectories(p,fmt) if (r:=analyze_run(obj,h,model,residual))]
                     active[key]={"fingerprint":fp,"status":"processed","records":records}
                 except Exception:
                     active[key]={"fingerprint":fp,"status":"failed","records":[]}
@@ -43,6 +46,7 @@ def refresh_semantic(config_path,limit=250):
                 if jobs%10==0:atomic(path,{"classifier":CLASSIFIER,"entries":{**cache,**active}})
         finally:
             if model:model.close()
+            if residual:residual.close()
         status={k:sum(e["status"]==k for e in active.values()) for k in ("processed","failed","skipped")}
         status.update(discovered=len(sources),pending=len(sources)-len(active))
         s=aggregate_semantic([r for e in active.values() for r in e["records"]],status)
