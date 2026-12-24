@@ -135,7 +135,7 @@ def read_ready_flow(state,semantic):
     try:return validate_flow(v,semantic)
     except ValueError:return None
 
-def publish_semantic(snapshot,repo,user,flow=None):
+def publish_semantic(snapshot,repo,user,flow=None,project=None):
     """Commit both complete matching snapshots atomically to a fixed branch.
 
     Git data API builds one tree/commit with both files, then fast-forwards
@@ -145,6 +145,9 @@ def publish_semantic(snapshot,repo,user,flow=None):
     if not complete(snapshot):return "incomplete semantic scan; public snapshot retained"
     if flow is None:return "matching flow snapshot unavailable; public snapshot retained"
     validate_flow(flow,snapshot)
+    if project is not None:
+        from .project import validate_project_snapshot
+        validate_project_snapshot(project,snapshot)
     if not repo.startswith(user+"/") or repo.count("/")!=1:raise ValueError("repo identity mismatch")
     token=subprocess.check_output(["gh","auth","token","--user",user],text=True).strip()
     env={**os.environ,"GH_TOKEN":token}
@@ -163,6 +166,7 @@ def publish_semantic(snapshot,repo,user,flow=None):
     head=api(ref_path)["object"]["sha"]
     commit=api(f"repos/{repo}/git/commits/{head}")
     folders={"data/semantic-snapshot.json":snapshot,"data/flow-snapshot.json":flow}
+    if project is not None:folders["data/project-snapshot.json"]=project
     prev={}
     for name in folders:
         old=api(f"repos/{repo}/contents/{name}?ref={head}",missing=True)

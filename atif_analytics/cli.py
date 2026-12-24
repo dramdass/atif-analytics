@@ -148,10 +148,23 @@ def run_semantic(config,limit,do_publish):
     from .semantic_runner import refresh_semantic,publish_semantic,read_ready_flow
     s=refresh_semantic(config,max(1,limit))
     print(json.dumps({"semantic_inputs":s["inputs"],"semantic_sessions":s["sessions"],"coverage":s["coverage"]}))
+    cfg=json.loads(Path(config).expanduser().read_text())
+    flow=read_ready_flow(Path(cfg["state_dir"]).expanduser(),s)
+    project=None
+    project_enabled=cfg.get("projects",{}).get("publish",False)
+    if project_enabled and flow is not None:
+        from .project import refresh_projects
+        try:
+            project=refresh_projects(cfg,s)
+        except (ValueError,OSError):
+            print("project attribution incomplete; previous public snapshot retained")
+            return
+        print(json.dumps({"project_inputs":sum(p["inputs"] for p in project["projects"]),"project_groups":len(project["projects"])}))
     if do_publish:
-        cfg=json.loads(Path(config).expanduser().read_text())
         if not cfg.get("semantic",{}).get("publish_paired",False):
             print("paired publication disabled; enable after reviewing the complete local snapshot")
             return
-        flow=read_ready_flow(Path(cfg["state_dir"]).expanduser(),s)
-        print(publish_semantic(s,cfg["publish"]["repo"],cfg["publish"]["user"],flow))
+        if project_enabled and project is None:
+            print("matching project aggregate unavailable; previous public snapshot retained")
+            return
+        print(publish_semantic(s,cfg["publish"]["repo"],cfg["publish"]["user"],flow,project))
