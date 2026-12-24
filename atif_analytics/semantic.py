@@ -35,7 +35,7 @@ INTENT_ANCHORS={
 INTENTS=tuple(INTENT_ANCHORS)
 INTERVENTIONS=("hypothesis","experimental_design","correction","architecture","implementation")
 RESOLUTION=("direct","context","adjudicated","mixed","unresolved")
-FOLLOW=("tool_activity","response_only","no_response","history_only","verification_activity")
+FOLLOW=("tool_activity","response_only","no_response","history_only","message_only","verification_activity")
 FORMAL_KEYS=("inputs","sessions","history_only","model_check_activity")
 FORMAL=re.compile(r"\b(?:TLA\+(?=\W|$)|TLC(?: model checker)?|PlusCal|Apalache|formal (?:verification|methods|specification|proof|model)|model.check(?:ing|er)|temporal logic|safety propert(?:y|ies)|liveness propert(?:y|ies)|SMT solver|Z3 solver|Dafny|Coq|Lean theorem|bounded model checking|proof obligation|counterexample trace|state.space exploration)(?=\W|$)",re.I)
 FORMAL_TOOL=re.compile(r"\b(?:tlc2\.TLC|tla2tools|apalache|model.check(?:ing|er)|z3|dafny|coqc|lean --run)\b",re.I)
@@ -203,7 +203,7 @@ def outcome(steps):
         return "tool_activity",bool(verify)
     return ("response_only" if agent else "no_response"),False
 
-def analyze_run(obj,harness,embed,residual=None):
+def analyze_run(obj,harness,embed,residual=None,detail_sink=None):
     sid=obj.get("trajectory_id") or obj.get("session_id")
     if not sid or harness not in HARNESSES:raise ValueError("invalid trajectory")
     steps=obj["steps"]; indexed=[(i,t) for i,s in enumerate(steps) if isinstance(s,dict) and (t:=human_text(s))]
@@ -216,6 +216,12 @@ def analyze_run(obj,harness,embed,residual=None):
         agent_context.append(" ".join(x for x in messages if x)[-1400:])
     labels,kinds=resolve_topics(texts,scores,embed,agent_context,residual)
     intents=[intent(t,s["intent"]) for t,s in zip(texts,scores)]
+    capture=(obj.get("extra") or {}).get("capture_kind")
+    history=harness=="Claude History" or capture=="human-input-history"
+    partial=harness=="Antigravity" or bool((obj.get("extra") or {}).get("partial_capture"))
+    if detail_sink is not None:
+        detail_sink.extend({"ordinal":j,"step_index":i,"topic":label,"resolution":kind}
+                           for j,((i,_),label,kind) in enumerate(zip(indexed,labels,kinds)))
     formal=Counter({k:0 for k in FORMAL_KEYS})
     follow=Counter({k:0 for k in FOLLOW})
     by_intent={k:Counter({q:0 for q in FOLLOW}) for k in INTERVENTIONS}
@@ -224,28 +230,40 @@ def analyze_run(obj,harness,embed,residual=None):
         if FORMAL.search(text):
             formal["inputs"]+=1
             formal["sessions"]=1
-            if harness=="Claude History":formal["history_only"]+=1
-            else:
+            if history:formal["history_only"]+=1
+            elif not partial:
                 calls=[c for st in steps[i+1:end] if isinstance(st,dict) and st.get("source")=="agent" for c in (st.get("tool_calls") or [])]
                 if any(FORMAL_TOOL.search(json.dumps(c,default=str)[:8000]) for c in calls):formal["model_check_activity"]+=1
         if kind not in INTERVENTIONS:continue
-        o,ver=("history_only",False) if harness=="Claude History" else outcome(steps[i+1:end])
+        o,ver=("history_only",False) if history else ("message_only",False) if partial else outcome(steps[i+1:end])
         follow[o]+=1;by_intent[kind][o]+=1
         if ver:follow["verification_activity"]+=1;by_intent[kind]["verification_activity"]+=1
     key=hashlib.sha256((("Claude" if harness=="Claude History" else harness)+"\0"+str(sid)).encode()).hexdigest()
-    return {"id":key,"harness":harness,"inputs":len(texts),"topics":dict(Counter(labels)),"resolution":dict(Counter(kinds)),"intents":dict(Counter(intents)),"followthrough":dict(follow),"formal":dict(formal),"by_intent":{k:dict(v) for k,v in by_intent.items()}}
+    return {"id":key,"harness":harness,"inputs":len(texts),"turn_index":[{"topic":label,"resolution":kind} for label,kind in zip(labels,kinds)],"topics":dict(Counter(labels)),"resolution":dict(Counter(kinds)),"intents":dict(Counter(intents)),"followthrough":dict(follow),"formal":dict(formal),"by_intent":{k:dict(v) for k,v in by_intent.items()}}
+
+def migrate_capture_contract(record):
+    """Upgrade v1 aggregate-cache records without changing any topic predictions."""
+    if "message_only" not in record["followthrough"]:
+        for counts in [record["followthrough"],*record["by_intent"].values()]:
+            counts["message_only"]=0
+            if record["harness"]=="Antigravity":
+                counts["message_only"]=sum(counts[k] for k in ("tool_activity","response_only","no_response"))
+                for key in ("tool_activity","response_only","no_response","verification_activity"):
+                    counts[key]=0
+    return record
 
 def aggregate_semantic(records,coverage):
     dedup={}
     for r in records:
         if not r:continue
+        r=migrate_capture_contract(r)
         old=dedup.get(r["id"])
         rank=lambda x:(x["harness"]!="Claude History",x["inputs"])
         if old is None or rank(r)>rank(old):dedup[r["id"]]=r
     rows=list(dedup.values()); counts=Counter(); sess=Counter()
     for r in rows:counts[r["harness"]]+=r["inputs"];sess[r["harness"]]+=1
     def sumfield(field,keys):return {k:sum(r[field].get(k,0) for r in rows) for k in keys}
-    s={"schema":"atif-analytics/semantic-v1","classifier":CLASSIFIER,"generated_at":datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00","Z"),"inputs":sum(counts.values()),"sessions":len(rows),"topics":sumfield("topics",SEMANTIC_TOPICS),"resolution":sumfield("resolution",RESOLUTION),"intents":sumfield("intents",INTENTS),"followthrough":sumfield("followthrough",FOLLOW),"formal":sumfield("formal",FORMAL_KEYS),"by_intent":{k:{q:sum(r["by_intent"][k].get(q,0) for r in rows) for q in FOLLOW} for k in INTERVENTIONS},"sources":[{"harness":h,"inputs":counts[h],"sessions":sess[h]} for h in HARNESSES if h in counts],"coverage":{k:int(coverage.get(k,0)) for k in ("discovered","processed","failed","skipped","pending")}}
+    s={"schema":"atif-analytics/semantic-v2","classifier":CLASSIFIER,"generated_at":datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00","Z"),"inputs":sum(counts.values()),"sessions":len(rows),"topics":sumfield("topics",SEMANTIC_TOPICS),"resolution":sumfield("resolution",RESOLUTION),"intents":sumfield("intents",INTENTS),"followthrough":sumfield("followthrough",FOLLOW),"formal":sumfield("formal",FORMAL_KEYS),"by_intent":{k:{q:sum(r["by_intent"][k].get(q,0) for r in rows) for q in FOLLOW} for k in INTERVENTIONS},"sources":[{"harness":h,"inputs":counts[h],"sessions":sess[h]} for h in HARNESSES if h in counts],"coverage":{k:int(coverage.get(k,0)) for k in ("discovered","processed","failed","skipped","pending")}}
     return validate_semantic(s)
 
 def validate_semantic(s):
@@ -254,7 +272,7 @@ def validate_semantic(s):
     def count(x):return type(x) is int and x>=0
     def table(t,keys):req(type(t) is dict and set(t)==set(keys) and all(count(v) for v in t.values()))
     req(type(s) is dict and set(s)=={"schema","classifier","generated_at","inputs","sessions","topics","resolution","intents","followthrough","formal","by_intent","sources","coverage"})
-    req(s["schema"]=="atif-analytics/semantic-v1" and s["classifier"]==CLASSIFIER)
+    req(s["schema"]=="atif-analytics/semantic-v2" and s["classifier"]==CLASSIFIER)
     req(isinstance(s["generated_at"],str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",s["generated_at"]))
     req(count(s["inputs"]) and count(s["sessions"]) and s["sessions"]<=s["inputs"])
     for k,ks in (("topics",SEMANTIC_TOPICS),("resolution",RESOLUTION),("intents",INTENTS)):

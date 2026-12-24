@@ -112,6 +112,8 @@ def main():
     a.add_argument("paths",nargs="+",type=Path);a.add_argument("--harness",choices=HARNESSES,default="ATIF")
     r=sub.add_parser("refresh",help="Incrementally convert configured sources, aggregate, and optionally publish")
     r.add_argument("--config",required=True);r.add_argument("--limit",type=int,default=250);r.add_argument("--publish",action="store_true")
+    rv=sub.add_parser("review-bundle",help="export a bounded, private ATIF topic review sample for atif-evals")
+    rv.add_argument("--config",required=True);rv.add_argument("--out",required=True,type=Path);rv.add_argument("--representative",type=int,default=40);rv.add_argument("--diagnostic",type=int,default=20)
     sr=sub.add_parser("semantic-refresh",help="Run offline semantic analytics over the configured sources")
     sr.add_argument("--config",required=True);sr.add_argument("--limit",type=int,default=250);sr.add_argument("--publish",action="store_true")
     c=sub.add_parser("publish",help="Publish a validated aggregate file to the configured public repo")
@@ -134,6 +136,10 @@ def main():
         if regular_config.get("semantic",{}).get("enabled"):
             run_semantic(ns.config,ns.limit,ns.publish)
     elif ns.command=="semantic-refresh":run_semantic(ns.config,ns.limit,ns.publish)
+    elif ns.command=="review-bundle":
+        from .review_bridge import export_review
+        out,n,d=export_review(ns.config,ns.out,max(1,ns.representative),max(0,ns.diagnostic))
+        print(json.dumps({"bundle":str(out),"representative":n,"diagnostic":d}))
     else:print(publish(json.loads(ns.snapshot.read_text()),ns.repo,ns.user))
 
 def run_semantic(config,limit,do_publish):

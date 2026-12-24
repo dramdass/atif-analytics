@@ -27,7 +27,7 @@ def antigravity(path):
         if isinstance(e.get("created_at"),str):step["timestamp"]=e["created_at"]
         steps.append(step)
     sid=path.parents[2].name if len(path.parents)>2 and path.name=="transcript.jsonl" else path.stem
-    return {"schema_version":"ATIF-v1.8","trajectory_id":sid,"agent":{"name":"antigravity","version":"unknown"},"steps":steps}
+    return {"schema_version":"ATIF-v1.8","trajectory_id":sid,"agent":{"name":"antigravity","version":"unknown"},"extra":{"capture_kind":"message-projection","partial_capture":True},"steps":steps}
 
 def claude_history(path):
     """Project local interactive history into user-only trajectories; never expand paste bodies."""
@@ -48,9 +48,21 @@ def claude_history(path):
             except (ValueError,AttributeError):continue
     for sid,steps in sessions.items():
         for i,step in enumerate(steps,1):step["step_id"]=i
-        yield {"schema_version":"ATIF-v1.8","trajectory_id":sid,"agent":{"name":"claude-history","version":"unknown"},"steps":steps}
+        yield {"schema_version":"ATIF-v1.8","trajectory_id":sid,"agent":{"name":"claude-history","version":"unknown"},"extra":{"capture_kind":"human-input-history","partial_capture":True},"steps":steps}
 
 def trajectories(path,fmt):
+    # ATIF-evals owns normalization. Its in-memory API avoids copying raw
+    # converted trajectories to temporary files. Keep direct ATIF standalone.
+    if fmt!="atif":
+        try:
+            from atif_evals.convert import FORMATS as shared_formats, iter_trajectories
+        except ImportError:
+            pass  # compatibility with atif-evals v0.1.1
+        else:
+            if fmt in shared_formats:
+                for t in iter_trajectories(path,fmt):
+                    yield t.model_dump(mode="json",exclude_none=True)
+                return
     if fmt=="claude-history":
         yield from claude_history(path);return
     if fmt=="atif":
