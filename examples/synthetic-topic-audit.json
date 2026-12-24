@@ -1,0 +1,23 @@
+[
+  {"text":"Why did time to first token increase when a second SGLang replica joined?", "topic":"inference"},
+  {"text":"Compare continuous batching against prefix reuse on long prompts.", "topic":"inference"},
+  {"text":"Construct independent acceptance checks for the coding harness.", "topic":"agents"},
+  {"text":"How many human-labeled examples do we need to calibrate the judge?", "topic":"agents"},
+  {"text":"Use hidden state to infer which key will open the next maze door.", "topic":"world"},
+  {"text":"Compare a recurrent memory with a learned transition predictor in unseen game layouts.", "topic":"world"},
+  {"text":"Review cross-namespace Kubernetes authorization and workload identity.", "topic":"cloud"},
+  {"text":"The storage controller must recover from a partially completed migration.", "topic":"cloud"},
+  {"text":"The prose is repetitive; rewrite the paragraph and remove filler.", "topic":"writing"},
+  {"text":"Draft an article with a clear argument and a concise conclusion.", "topic":"writing"},
+  {"text":"Which customer problem should our new product solve first, and how should it be priced?", "topic":"product"},
+  {"text":"Compare a usage-based subscription with a one-time purchase for the startup.", "topic":"product"},
+  {"text":"Tailor my CV and cover letter to a principal engineer role.", "topic":"career"},
+  {"text":"Organize my professional portfolio around job-relevant evidence.", "topic":"career"},
+  {"text":"Find a free beginner dance class for my wife and me.", "topic":"personal"},
+  {"text":"Update the flight and dinner reservations in my calendar.", "topic":"personal"},
+  {"text":"Yes, continue. No other context.", "topic":"coordination"},
+  {"text":"Thank you, are you done yet?", "topic":"coordination"},
+  {"text":"Compare GPU serving costs and also choose a birthday restaurant; both matter.", "topic":"mixed"},
+  {"text":"qzxv aprxj wlkt", "topic":"unknown"},
+  {"text":"[broken data] &&&& 001222", "topic":"unknown"}
+]
