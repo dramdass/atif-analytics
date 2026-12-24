@@ -35,3 +35,16 @@ class ProjectTests(unittest.TestCase):
         s["projects"][0]["inputs"]+=1
         with self.assertRaises(ValueError):validate_project_snapshot(s,semantic)
 if __name__=="__main__":unittest.main()
+
+class ProjectPublicationTests(unittest.TestCase):
+    def test_repeated_publication_holds_small_differences(self):
+        from atif_analytics.project import public_project_update_safe
+        baseline={"privacy":{"min_sessions":5},"projects":[{"id":"example","inputs":60,"sessions":10,"direct_inputs":30,"workspace_inputs":30,"interventions":20,"observable":10,"verification_like":5}]}
+        import copy
+        small=copy.deepcopy(baseline);small["projects"][0]["inputs"]+=1
+        self.assertFalse(public_project_update_safe(baseline,small))
+        good=copy.deepcopy(baseline);row=good["projects"][0]
+        row["inputs"]+=10;row["sessions"]+=5;row["direct_inputs"]+=5;row["workspace_inputs"]+=5
+        self.assertTrue(public_project_update_safe(baseline,good))
+        self.assertTrue(public_project_update_safe(baseline,baseline))
+        self.assertFalse(public_project_update_safe(baseline,{"privacy":{"min_sessions":5},"projects":[]}))

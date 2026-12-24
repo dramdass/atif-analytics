@@ -173,6 +173,11 @@ def publish_semantic(snapshot,repo,user,flow=None,project=None):
         if old:prev[name]=json.loads(base64.b64decode(old["content"]))
     old_sem=prev.get("data/semantic-snapshot.json",{})
     if old_sem.get("inputs",0)>snapshot["inputs"]:return "smaller corpus; public snapshot retained"
+    if project is not None and "data/project-snapshot.json" in prev:
+        from .project import public_project_update_safe
+        if not public_project_update_safe(prev["data/project-snapshot.json"],project):
+            return "project count change below privacy threshold; public companion retained"
+
     def stable(obj):return {k:v for k,v in obj.items() if k!="generated_at"}
     if all(name in prev and stable(prev[name])==stable(value) for name,value in folders.items()):return "paired aggregate unchanged"
     tree=[]
