@@ -1,28 +1,29 @@
 {
   "schema": "atif-analytics/semantic-v1",
-  "classifier": "bge-small-en-v1.5-context-v3",
-  "generated_at": "2026-12-24T03:52:58Z",
-  "inputs": 14929,
+  "classifier": "bge-small-en-v1.5-context-v4",
+  "generated_at": "2026-12-24T04:05:54Z",
+  "inputs": 14931,
   "sessions": 371,
   "topics": {
-    "inference": 3525,
-    "agents": 2843,
-    "world": 1254,
-    "cloud": 1256,
-    "writing": 1899,
-    "mixed": 150,
-    "unknown": 4002
+    "inference": 4532,
+    "agents": 3965,
+    "world": 2138,
+    "cloud": 1498,
+    "writing": 1938,
+    "mixed": 200,
+    "coordination": 48,
+    "unknown": 612
   },
   "resolution": {
-    "direct": 5170,
-    "context": 5607,
-    "mixed": 150,
-    "unresolved": 4002
+    "direct": 4525,
+    "context": 9693,
+    "mixed": 101,
+    "unresolved": 612
   },
   "intents": {
     "hypothesis": 714,
     "experimental_design": 421,
-    "correction": 1473,
+    "correction": 1475,
     "architecture": 326,
     "implementation": 2265,
     "question": 865,
@@ -31,7 +32,7 @@
   },
   "followthrough": {
     "tool_activity": 882,
-    "response_only": 471,
+    "response_only": 473,
     "no_response": 58,
     "history_only": 3788,
     "verification_activity": 423
@@ -59,7 +60,7 @@
     },
     "correction": {
       "tool_activity": 288,
-      "response_only": 223,
+      "response_only": 225,
       "no_response": 30,
       "history_only": 932,
       "verification_activity": 165
@@ -92,7 +93,7 @@
     },
     {
       "harness": "Codex",
-      "inputs": 888,
+      "inputs": 890,
       "sessions": 152
     },
     {
