@@ -6,16 +6,18 @@ the collector. Follow-through is an observed event, not proof of causal value.
 import json,os,subprocess,hashlib,re
 from collections import Counter
 from datetime import datetime,timezone
-from .core import HARNESSES,TOPICS,human_text,topic,CONTROL,HYPOTHESIS,CORRECT,EVIDENCE,DIRECTION
+from .core import HARNESSES,TOPICS,human_text,text_part,topic,CONTROL,HYPOTHESIS,CORRECT,EVIDENCE,DIRECTION
 
-CLASSIFIER="bge-small-en-v1.5-context-v3"
+CLASSIFIER="bge-small-en-v1.5-context-v4"
+SEMANTIC_TOPICS=(*TOPICS[:-1],"coordination","unknown")
 TOPIC_ANCHORS={
  "inference":["large language model inference serving GPU accelerator throughput and time to first token","model serving engine batching memory KV cache checkpoint cold start","benchmark capacity performance latency tokens per second model deployment"],
  "agents":["AI agent evaluation harness trajectory grading verifier tool calls and task success","LLM agents reinforcement learning finetuning post-training reasoning benchmark","coding agents agent orchestration workflows model judges and evaluation methodology"],
  "world":["world model memory state transitions planning and interactive prediction","game agent spatial reasoning hidden state ARC environment object permanence","episodic memory latent dynamics observation action world simulation"],
  "cloud":["cloud infrastructure Kubernetes Crossplane security networking identity control plane","distributed system reconciler API cloud service deployment and infrastructure","cybersecurity policy IAM role access control storage networking Kubernetes"],
  "writing":["writing blog editing technical prose resume job hiring portfolio website","product planning consultancy customer communication personal travel and family","draft email improve wording presentation explain design document"],
- "other":["short acknowledgement yes okay continue do it thanks","general conversation greeting miscellaneous unclear reference","unrelated question or unknown topic with insufficient information"],
+ "coordination":["yes okay continue do it thanks","status update when will it finish is this done","general coordination acknowledgement scheduling a task proceeding with a choice"],
+ "other":["unrelated standalone text with no clear subject","unclear or malformed reference without meaningful context","noninterpretable text or insufficient information"],
 }
 INTENT_ANCHORS={
  "hypothesis":["I think a new approach might work because of this mechanism","what if we try this alternative explanation or propose a novel idea","my hypothesis predicts a different outcome consider this counterexample"],
@@ -37,6 +39,14 @@ FORMAL_TOOL=re.compile(r"\b(?:tlc2\.TLC|tla2tools|apalache|model.check(?:ing|er)
 VERIFY_TOOL=re.compile(r"\b(?:pytest|unittest|go test|cargo test|npm test|pnpm test|make test|ctest|benchmark|ablation|verify|eval(?:uate|s)?|validation)\b",re.I)
 ARCH=re.compile(r"\b(?:architecture|trade.off|protocol|interface|schema|design decision|we should (?:use|prefer|separate)|instead use)\b",re.I)
 APPROVAL=re.compile(r"^(?:yes|yep|yeah|ok(?:ay)?|sure|agreed|approved|go ahead|do it|continue|proceed|sounds good|please do|keep going|done)[\s.!?]*$",re.I)
+COORDINATION=re.compile(r"^(?:thanks?(?: you)?|great|nice|cool|awesome|good|perfect|done\??|status\??|how(?: is| are) (?:it|things|you) going\??|how much longer\??|is (?:it|this|that) done\??|did you finish\??|are you done\??|wait|stop|go|continue|proceed|keep going|please continue|try again|ok(?:ay)? thanks)[\s.!?]*$",re.I)
+PUBLIC_ALIASES={
+ "inference":re.compile(r"\b(?:Modelplane|Project Champagne|sglang|vllm|TensorRT.LLM|KV cache|B300|cold start|inference day)\b",re.I),
+ "agents":re.compile(r"\b(?:OutcomeRouter|ATIF.evals|Open Harness Bench|AgentFleet|Harbor benchmark|Inspect eval|EGM|RLHF|LoRA|SFT|GRPO|post.training)\b",re.I),
+ "world":re.compile(r"\b(?:BioBrain|ARC.AGI|world model|Spelke|active inference|hidden state|object permanence|sensorimotor)\b",re.I),
+ "cloud":re.compile(r"\b(?:Crossplane|Tanzu|vSphere|AppDefense|Project Pacific|Kubernetes|eBPF|hypervisor|Cloudflare)\b",re.I),
+ "writing":re.compile(r"\b(?:resume|cover letter|LinkedIn|portfolio|birthday|reservation|travel itinerary|consultancy|consulting|restaurant|dance lesson)\b",re.I),
+}
 QUESTION=re.compile(r"^(?:what|why|how|who|where|when|which|can you explain|does|is|are)\b",re.I)
 
 class EmbedClient:
@@ -61,37 +71,71 @@ class EmbedClient:
 def confident(score,minimum=.49,margin=.025):
     return score[1]>=minimum and score[2]>=margin
 
-def resolve_topics(texts,scores):
+def resolve_topics(texts,scores,embed=None,agent_context=None):
     labels=[];kinds=[]
+    meaningful=set(SEMANTIC_TOPICS)-{"unknown","mixed","coordination"}
+    agent_context=agent_context or [""]*len(texts)
     for text,score in zip(texts,scores):
         base=topic(text); sem=score["topic"]
+        aliases=[k for k,p in PUBLIC_ALIASES.items() if p.search(text)]
         if base not in ("unknown","mixed"):label=base;kind="direct"
-        elif len(text.split())>=4 and confident(sem,.49,.022) and sem[0]!="other":
+        elif len(aliases)==1:label=aliases[0];kind="direct"
+        elif len(text.split())>=4 and confident(sem,.49,.022) and sem[0] in meaningful:
             label=sem[0];kind="direct"
-        elif base=="mixed":label="mixed";kind="mixed"
+        elif base=="mixed" or len(aliases)>1:label="mixed";kind="mixed"
         else:label="unknown";kind="unresolved"
         labels.append(label);kinds.append(kind)
     original=labels.copy()
-    all_known=Counter(x for x in original if x not in ("unknown","mixed"))
-    for i,label in enumerate(original):
-        if label!="unknown":continue
+    all_known=Counter(x for x in original if x in meaningful)
+    unresolved=[i for i,x in enumerate(original) if x=="unknown"]
+    contextual={}
+    # Context text is transient. Include only nearby human text and prior agent
+    # prose, never tool arguments, observations, or raw source metadata.
+    if embed and unresolved:
+        queries=[]
+        for i in unresolved:
+            near=[j for j in range(max(0,i-12),min(len(texts),i+7)) if j!=i and original[j] in meaningful]
+            near.sort(key=lambda j:(abs(j-i),j>i))
+            chosen=near[:3]
+            if not chosen:
+                chosen=[j for j in range(max(0,i-2),min(len(texts),i+2)) if j!=i]
+            context=" ".join(texts[j][:240] for j in chosen)
+            queries.append(texts[i][:650]+" "+agent_context[i][:500]+" "+context)
+        contextual=dict(zip(unresolved,embed.scores(queries)))
+    for i in unresolved:
         nwords=len(texts[i].split())
-        prev=next(((original[j],i-j) for j in range(i-1,max(-1,i-9),-1) if original[j] not in ("unknown","mixed")),None)
-        nxt=next(((original[j],j-i) for j in range(i+1,min(len(original),i+9)) if original[j] not in ("unknown","mixed")),None)
-        near=Counter(x for x in original[max(0,i-12):i+13] if x not in ("unknown","mixed"))
-        ranked=near.most_common()
-        # A brief follow-up usually refers to the prior turn. Favor same-topic
-        # surrounding evidence; otherwise accept an immediate prior topic for
-        # terse references only. A distant mixed session remains unresolved.
+        explicit_coord=bool(APPROVAL.fullmatch(texts[i].strip()) or COORDINATION.fullmatch(texts[i].strip()))
+        prev=next(((original[j],i-j) for j in range(i-1,max(-1,i-21),-1) if original[j] in meaningful),None)
+        nxt=next(((original[j],j-i) for j in range(i+1,min(len(original),i+21)) if original[j] in meaningful),None)
+        near=Counter(x for x in original[max(0,i-20):i+21] if x in meaningful)
+        ranked=near.most_common(); local_count=sum(near.values())
+        local_top=ranked[0] if ranked else (None,0)
+        session_rank=all_known.most_common(); session_total=sum(all_known.values())
+        top,ns=session_rank[0] if session_rank else (None,0)
+        ctx=contextual.get(i,{}).get("topic",["other",0,0])
+        sem=scores[i]["topic"]
         chosen=None
-        if nwords<=25 and prev and nxt and prev[0]==nxt[0]:chosen=prev[0]
-        elif nwords<=9 and prev and prev[1]<=3:chosen=prev[0]
-        elif nwords<=20 and ranked and ranked[0][1]>=2 and ranked[0][1]/sum(near.values())>=.60:chosen=ranked[0][0]
-        elif nwords<=6 and not prev and nxt and nxt[1]<=2:chosen=nxt[0]
-        elif nwords<=15 and all_known:
-            top,n=all_known.most_common(1)[0]
-            if n>=4 and n/sum(all_known.values())>=.65:chosen=top
+        # The contextual model is supported by surrounding direct evidence or
+        # actual earlier agent prose before resolving longer, ambiguous inputs.
+        if ctx[0] in meaningful and confident(ctx,.50,.022):
+            if ctx[0] in near or (agent_context[i] and len(agent_context[i].split())>=8) or (len(texts)==1 and not agent_context[i] and ctx[0]==sem[0] and confident(sem,.50,.025)):
+                chosen=ctx[0]
+        if not chosen and nwords<=65 and prev and nxt and prev[0]==nxt[0]:chosen=prev[0]
+        if not chosen and nwords<=18 and prev and prev[1]<=7:chosen=prev[0]
+        if not chosen and nwords<=55 and local_count>=2 and local_top[1]/local_count>=.55:chosen=local_top[0]
+        if not chosen and nwords<=14 and nxt and nxt[1]<=5:chosen=nxt[0]
+        if not chosen and nwords<=45 and session_total>=3 and ns/session_total>=.54:chosen=top
+        if not chosen and nwords<=35 and len(session_rank)>=2:
+            second,n2=session_rank[1]
+            if ns>=2 and n2>=2 and (ns+n2)/session_total>=.75:
+                # This is an interdisciplinary session attribution, not a
+                # claim about the content of the isolated follow-up.
+                chosen="mixed"
+        if not chosen and ctx[0] in meaningful and confident(ctx,.48,.015) and (ctx[0]==sem[0] or ctx[0] in all_known):
+            chosen=ctx[0]
         if chosen:labels[i]=chosen;kinds[i]="context"
+        elif explicit_coord or (nwords<=10 and sem[0]=="coordination" and confident(sem,.58,.06)):
+            labels[i]="coordination";kinds[i]="direct"
     return labels,kinds
 
 def intent(text,score):
@@ -123,7 +167,12 @@ def analyze_run(obj,harness,embed):
     steps=obj["steps"]; indexed=[(i,t) for i,s in enumerate(steps) if isinstance(s,dict) and (t:=human_text(s))]
     if not indexed:return None
     texts=[t for _,t in indexed]; scores=embed.scores(texts)
-    labels,kinds=resolve_topics(texts,scores)
+    agent_context=[]
+    for j,(i,_) in enumerate(indexed):
+        previous=indexed[j-1][0] if j else -1
+        messages=[text_part(st.get("message")) for st in steps[previous+1:i] if isinstance(st,dict) and st.get("source")=="agent"]
+        agent_context.append(" ".join(x for x in messages if x)[-1400:])
+    labels,kinds=resolve_topics(texts,scores,embed,agent_context)
     intents=[intent(t,s["intent"]) for t,s in zip(texts,scores)]
     formal=Counter({k:0 for k in FORMAL_KEYS})
     follow=Counter({k:0 for k in FOLLOW})
@@ -154,7 +203,7 @@ def aggregate_semantic(records,coverage):
     rows=list(dedup.values()); counts=Counter(); sess=Counter()
     for r in rows:counts[r["harness"]]+=r["inputs"];sess[r["harness"]]+=1
     def sumfield(field,keys):return {k:sum(r[field].get(k,0) for r in rows) for k in keys}
-    s={"schema":"atif-analytics/semantic-v1","classifier":CLASSIFIER,"generated_at":datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00","Z"),"inputs":sum(counts.values()),"sessions":len(rows),"topics":sumfield("topics",TOPICS),"resolution":sumfield("resolution",RESOLUTION),"intents":sumfield("intents",INTENTS),"followthrough":sumfield("followthrough",FOLLOW),"formal":sumfield("formal",FORMAL_KEYS),"by_intent":{k:{q:sum(r["by_intent"][k].get(q,0) for r in rows) for q in FOLLOW} for k in INTERVENTIONS},"sources":[{"harness":h,"inputs":counts[h],"sessions":sess[h]} for h in HARNESSES if h in counts],"coverage":{k:int(coverage.get(k,0)) for k in ("discovered","processed","failed","skipped","pending")}}
+    s={"schema":"atif-analytics/semantic-v1","classifier":CLASSIFIER,"generated_at":datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00","Z"),"inputs":sum(counts.values()),"sessions":len(rows),"topics":sumfield("topics",SEMANTIC_TOPICS),"resolution":sumfield("resolution",RESOLUTION),"intents":sumfield("intents",INTENTS),"followthrough":sumfield("followthrough",FOLLOW),"formal":sumfield("formal",FORMAL_KEYS),"by_intent":{k:{q:sum(r["by_intent"][k].get(q,0) for r in rows) for q in FOLLOW} for k in INTERVENTIONS},"sources":[{"harness":h,"inputs":counts[h],"sessions":sess[h]} for h in HARNESSES if h in counts],"coverage":{k:int(coverage.get(k,0)) for k in ("discovered","processed","failed","skipped","pending")}}
     return validate_semantic(s)
 
 def validate_semantic(s):
@@ -166,7 +215,7 @@ def validate_semantic(s):
     req(s["schema"]=="atif-analytics/semantic-v1" and s["classifier"]==CLASSIFIER)
     req(isinstance(s["generated_at"],str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",s["generated_at"]))
     req(count(s["inputs"]) and count(s["sessions"]) and s["sessions"]<=s["inputs"])
-    for k,ks in (("topics",TOPICS),("resolution",RESOLUTION),("intents",INTENTS)):
+    for k,ks in (("topics",SEMANTIC_TOPICS),("resolution",RESOLUTION),("intents",INTENTS)):
         table(s[k],ks);req(sum(s[k].values())==s["inputs"])
     table(s["formal"],FORMAL_KEYS)
     req(s["formal"]["inputs"]<=s["inputs"] and s["formal"]["sessions"]<=min(s["formal"]["inputs"],s["sessions"]) and s["formal"]["history_only"]+s["formal"]["model_check_activity"]<=s["formal"]["inputs"])

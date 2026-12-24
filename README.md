@@ -99,7 +99,7 @@ use synthetic trajectories and a fake embedding scorer, no model download.
 
 Topic categories use rule cues or the mean of the highest two cosine
 similarities to fixed semantic anchors. Low-margin classifications abstain.
-Short unresolved inputs inherit a topic from coherent surrounding or session-level turns, or an immediately preceding classified topic for terse follow-ups. Context-attributed topics remain separately counted. Intent categories use explicit markers first,
+A second embedding pass uses neighboring human turns and prior agent prose (never tool arguments or observations), supplemented by public project-name cues and coherent local/session-level labels. Terse follow-ups may inherit nearby subjects. Interdisciplinary sessions are marked mixed when two topics have substantial support. Standalone greetings, status and approvals without subject context are marked coordination rather than assigned an invented technical topic. Context-attributed topics remain explicitly counted. Intent categories use explicit markers first,
 then confidence-filtered embedding similarities. Explicit approvals and continuations are separate from substantive interventions. These thresholds are
 heuristics; they are not calibrated to human judgments on this corpus.
 

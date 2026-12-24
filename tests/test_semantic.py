@@ -1,5 +1,5 @@
 import json,unittest
-from atif_analytics.semantic import analyze_run,aggregate_semantic,validate_semantic
+from atif_analytics.semantic import analyze_run,aggregate_semantic,validate_semantic,resolve_topics
 
 class FakeEmbed:
     def scores(self,texts):
@@ -16,6 +16,18 @@ def run(sid,source="Claude"):
       {"source":"user","message":"SECRET_SENTINEL"}]}
 
 class TestSemantic(unittest.TestCase):
+    def test_context_does_not_invent_a_topic(self):
+        inert={"topic":["other",.61,.1],"intent":["other",.65,.1]}
+        labels,kinds=resolve_topics(["Modelplane GPU inference", "yes", "continue"],[{"topic":["inference",.8,.2],"intent":["other",.5,.01]},inert,inert])
+        self.assertEqual(labels,["inference","inference","inference"])
+        self.assertEqual(kinds,["direct","context","context"])
+        labels,kinds=resolve_topics(["yes"],[inert])
+        self.assertEqual(labels,["coordination"])
+        self.assertEqual(kinds,["direct"])
+        labels,kinds=resolve_topics(["qzxv aprxj wlkt"],[inert])
+        self.assertEqual(labels,["unknown"])
+        self.assertEqual(kinds,["unresolved"])
+
     def test_observable_followthrough_and_privacy(self):
         r=analyze_run(run("private-session"),"Claude",FakeEmbed())
         self.assertEqual(r["inputs"],3)
