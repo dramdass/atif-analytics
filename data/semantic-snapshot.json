@@ -1,7 +1,7 @@
 {
-  "schema": "atif-analytics/semantic-v1",
+  "schema": "atif-analytics/semantic-v2",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v6",
-  "generated_at": "2026-12-24T04:23:21Z",
+  "generated_at": "2026-12-24T04:28:00Z",
   "inputs": 14937,
   "sessions": 371,
   "topics": {
@@ -36,9 +36,10 @@
   },
   "followthrough": {
     "tool_activity": 883,
-    "response_only": 477,
-    "no_response": 58,
+    "response_only": 456,
+    "no_response": 57,
     "history_only": 3788,
+    "message_only": 22,
     "verification_activity": 423
   },
   "formal": {
@@ -51,36 +52,41 @@
     "hypothesis": {
       "tool_activity": 78,
       "response_only": 22,
-      "no_response": 5,
+      "no_response": 4,
       "history_only": 611,
+      "message_only": 1,
       "verification_activity": 38
     },
     "experimental_design": {
       "tool_activity": 83,
-      "response_only": 88,
+      "response_only": 85,
       "no_response": 4,
       "history_only": 246,
+      "message_only": 3,
       "verification_activity": 50
     },
     "correction": {
       "tool_activity": 288,
-      "response_only": 228,
+      "response_only": 218,
       "no_response": 30,
       "history_only": 932,
+      "message_only": 10,
       "verification_activity": 165
     },
     "architecture": {
       "tool_activity": 35,
-      "response_only": 11,
+      "response_only": 10,
       "no_response": 0,
       "history_only": 280,
+      "message_only": 1,
       "verification_activity": 20
     },
     "implementation": {
       "tool_activity": 399,
-      "response_only": 128,
+      "response_only": 121,
       "no_response": 19,
       "history_only": 1719,
+      "message_only": 7,
       "verification_activity": 150
     }
   },
