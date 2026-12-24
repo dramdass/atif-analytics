@@ -20,6 +20,15 @@ class TestCore(unittest.TestCase):
         a=summarize_trajectory(t("x"),"Claude")
         b=summarize_trajectory(t("x","Actually use a held-out test"),"Claude")
         self.assertEqual(aggregate([a,b],{"discovered":2,"processed":2})["inputs"],2)
+    def test_history_fallback_prefers_transcript(self):
+        full=summarize_trajectory(t("x"),"Claude")
+        history=summarize_trajectory(t("x","Try a benchmark"),"Claude History")
+        distinct=summarize_trajectory(t("y"),"Claude History")
+        s=aggregate([history,full,distinct],{"discovered":3,"processed":3})
+        self.assertEqual(s["sessions"],2)
+        self.assertEqual(s["inputs"],2)
+        self.assertEqual({r["harness"]:r["inputs"] for r in s["sources"]},{"Claude":1,"Claude History":1})
+
     def test_schema_rejection(self):
         s=aggregate([summarize_trajectory(t("x"),"Claude")],{"discovered":1,"processed":1})
         s["raw_prompt"]="not allowed"

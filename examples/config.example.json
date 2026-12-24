@@ -11,6 +11,13 @@
       ]
     },
     {
+      "format": "claude-history",
+      "harness": "Claude History",
+      "globs": [
+        "~/.claude/history.jsonl"
+      ]
+    },
+    {
       "format": "claude-session",
       "harness": "Claude",
       "globs": [

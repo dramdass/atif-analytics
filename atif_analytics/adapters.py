@@ -1,9 +1,11 @@
 """Canonical ATIF adapters. Vendor files are local inputs, never public outputs."""
 import json
 import tempfile
+from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 
-FORMATS=("atif","claude-session","claude-stream","codex-session","pi-session","gemini-session","antigravity-transcript","otel","openai-chat","inspect-log","harbor-job")
+FORMATS=("atif","claude-history","claude-session","claude-stream","codex-session","pi-session","gemini-session","antigravity-transcript","otel","openai-chat","inspect-log","harbor-job")
 
 def antigravity(path):
     """Project the documented transcript.jsonl, only explicit human/user and model steps.
@@ -27,7 +29,30 @@ def antigravity(path):
     sid=path.parents[2].name if len(path.parents)>2 and path.name=="transcript.jsonl" else path.stem
     return {"schema_version":"ATIF-v1.8","trajectory_id":sid,"agent":{"name":"antigravity","version":"unknown"},"steps":steps}
 
+def claude_history(path):
+    """Project local interactive history into user-only trajectories; never expand paste bodies."""
+    sessions=defaultdict(list)
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            try:
+                row=json.loads(line)
+                sid=row.get("sessionId")
+                msg=row.get("display")
+                if not isinstance(sid,str) or not sid or not isinstance(msg,str) or not msg.strip():continue
+                step={"source":"user","message":msg}
+                ms=row.get("timestamp")
+                if isinstance(ms,(int,float)):
+                    try:step["timestamp"]=datetime.fromtimestamp(ms/1000,timezone.utc).isoformat()
+                    except (ValueError,OverflowError,OSError):pass
+                sessions[sid].append(step)
+            except (ValueError,AttributeError):continue
+    for sid,steps in sessions.items():
+        for i,step in enumerate(steps,1):step["step_id"]=i
+        yield {"schema_version":"ATIF-v1.8","trajectory_id":sid,"agent":{"name":"claude-history","version":"unknown"},"steps":steps}
+
 def trajectories(path,fmt):
+    if fmt=="claude-history":
+        yield from claude_history(path);return
     if fmt=="atif":
         yield json.loads(path.read_text(encoding="utf-8"));return
     if fmt=="antigravity-transcript":
