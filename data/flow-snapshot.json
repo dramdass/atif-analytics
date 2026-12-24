@@ -1,0 +1,474 @@
+{
+  "schema": "atif-analytics/flow-v1",
+  "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
+  "generated_at": "2026-12-24T08:57:47Z",
+  "inputs": 14892,
+  "sessions": 366,
+  "coverage": {
+    "discovered": 218,
+    "processed": 216,
+    "failed": 0,
+    "skipped": 2,
+    "pending": 0
+  },
+  "privacy": {
+    "min_count": 5
+  },
+  "intent_resolution": {
+    "classified": 8594,
+    "explicit_other": 5,
+    "abstained": 6293
+  },
+  "semantic_digest": "73df8b8b626dfeeceecdbffe32925247c567bd374ce60c5dac5f4f6b38c695b0",
+  "intervention": {
+    "total": 6375,
+    "observable": 1549,
+    "paths": [
+      {
+        "intent": "architecture",
+        "capture": "full",
+        "action": "response_only",
+        "next_move": "suppressed",
+        "count": 9
+      },
+      {
+        "intent": "architecture",
+        "capture": "full",
+        "action": "tool_activity",
+        "next_move": "suppressed",
+        "count": 14
+      },
+      {
+        "intent": "architecture",
+        "capture": "full",
+        "action": "verification_like",
+        "next_move": "suppressed",
+        "count": 15
+      },
+      {
+        "intent": "architecture",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "approval",
+        "count": 15
+      },
+      {
+        "intent": "architecture",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "architecture",
+        "count": 15
+      },
+      {
+        "intent": "architecture",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "correction",
+        "count": 34
+      },
+      {
+        "intent": "architecture",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "experimental_design",
+        "count": 7
+      },
+      {
+        "intent": "architecture",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "hypothesis",
+        "count": 10
+      },
+      {
+        "intent": "architecture",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "implementation",
+        "count": 36
+      },
+      {
+        "intent": "architecture",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "question",
+        "count": 19
+      },
+      {
+        "intent": "architecture",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "unknown",
+        "count": 83
+      },
+      {
+        "intent": "correction",
+        "capture": "full",
+        "action": "no_response",
+        "next_move": "suppressed",
+        "count": 31
+      },
+      {
+        "intent": "correction",
+        "capture": "full",
+        "action": "response_only",
+        "next_move": "suppressed",
+        "count": 247
+      },
+      {
+        "intent": "correction",
+        "capture": "full",
+        "action": "tool_activity",
+        "next_move": "suppressed",
+        "count": 166
+      },
+      {
+        "intent": "correction",
+        "capture": "full",
+        "action": "verification_like",
+        "next_move": "suppressed",
+        "count": 241
+      },
+      {
+        "intent": "correction",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "approval",
+        "count": 161
+      },
+      {
+        "intent": "correction",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "architecture",
+        "count": 46
+      },
+      {
+        "intent": "correction",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "correction",
+        "count": 488
+      },
+      {
+        "intent": "correction",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "experimental_design",
+        "count": 34
+      },
+      {
+        "intent": "correction",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "hypothesis",
+        "count": 103
+      },
+      {
+        "intent": "correction",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "implementation",
+        "count": 296
+      },
+      {
+        "intent": "correction",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "none",
+        "count": 12
+      },
+      {
+        "intent": "correction",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "question",
+        "count": 134
+      },
+      {
+        "intent": "correction",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "unknown",
+        "count": 864
+      },
+      {
+        "intent": "correction",
+        "capture": "message_only",
+        "action": "not_observable",
+        "next_move": "suppressed",
+        "count": 15
+      },
+      {
+        "intent": "experimental_design",
+        "capture": "full",
+        "action": "response_only",
+        "next_move": "suppressed",
+        "count": 82
+      },
+      {
+        "intent": "experimental_design",
+        "capture": "full",
+        "action": "tool_activity",
+        "next_move": "suppressed",
+        "count": 31
+      },
+      {
+        "intent": "experimental_design",
+        "capture": "full",
+        "action": "verification_like",
+        "next_move": "suppressed",
+        "count": 44
+      },
+      {
+        "intent": "experimental_design",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "suppressed",
+        "count": 203
+      },
+      {
+        "intent": "hypothesis",
+        "capture": "full",
+        "action": "response_only",
+        "next_move": "suppressed",
+        "count": 19
+      },
+      {
+        "intent": "hypothesis",
+        "capture": "full",
+        "action": "tool_activity",
+        "next_move": "suppressed",
+        "count": 36
+      },
+      {
+        "intent": "hypothesis",
+        "capture": "full",
+        "action": "verification_like",
+        "next_move": "suppressed",
+        "count": 32
+      },
+      {
+        "intent": "hypothesis",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "suppressed",
+        "count": 575
+      },
+      {
+        "intent": "implementation",
+        "capture": "full",
+        "action": "no_response",
+        "next_move": "suppressed",
+        "count": 18
+      },
+      {
+        "intent": "implementation",
+        "capture": "full",
+        "action": "response_only",
+        "next_move": "suppressed",
+        "count": 121
+      },
+      {
+        "intent": "implementation",
+        "capture": "full",
+        "action": "tool_activity",
+        "next_move": "suppressed",
+        "count": 267
+      },
+      {
+        "intent": "implementation",
+        "capture": "full",
+        "action": "verification_like",
+        "next_move": "suppressed",
+        "count": 169
+      },
+      {
+        "intent": "implementation",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "approval",
+        "count": 120
+      },
+      {
+        "intent": "implementation",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "architecture",
+        "count": 31
+      },
+      {
+        "intent": "implementation",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "correction",
+        "count": 319
+      },
+      {
+        "intent": "implementation",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "experimental_design",
+        "count": 30
+      },
+      {
+        "intent": "implementation",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "hypothesis",
+        "count": 77
+      },
+      {
+        "intent": "implementation",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "implementation",
+        "count": 306
+      },
+      {
+        "intent": "implementation",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "none",
+        "count": 6
+      },
+      {
+        "intent": "implementation",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "question",
+        "count": 119
+      },
+      {
+        "intent": "implementation",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "unknown",
+        "count": 657
+      },
+      {
+        "intent": "implementation",
+        "capture": "message_only",
+        "action": "not_observable",
+        "next_move": "suppressed",
+        "count": 6
+      },
+      {
+        "intent": "suppressed",
+        "capture": "suppressed",
+        "action": "suppressed",
+        "next_move": "suppressed",
+        "count": 12
+      }
+    ]
+  },
+  "trajectories": {
+    "total": 366,
+    "max_inputs": 4,
+    "paths": [
+      {
+        "capture": "full",
+        "moves": [
+          "correction",
+          "end_of_capture"
+        ],
+        "count": 84
+      },
+      {
+        "capture": "full",
+        "moves": [
+          "experimental_design",
+          "end_of_capture"
+        ],
+        "count": 32
+      },
+      {
+        "capture": "full",
+        "moves": [
+          "hypothesis",
+          "end_of_capture"
+        ],
+        "count": 5
+      },
+      {
+        "capture": "full",
+        "moves": [
+          "implementation",
+          "unknown",
+          "implementation",
+          "approval",
+          "end_of_capture"
+        ],
+        "count": 5
+      },
+      {
+        "capture": "full",
+        "moves": [
+          "suppressed"
+        ],
+        "count": 59
+      },
+      {
+        "capture": "full",
+        "moves": [
+          "unknown",
+          "end_of_capture"
+        ],
+        "count": 8
+      },
+      {
+        "capture": "history_only",
+        "moves": [
+          "suppressed"
+        ],
+        "count": 94
+      },
+      {
+        "capture": "history_only",
+        "moves": [
+          "unknown",
+          "end_of_capture"
+        ],
+        "count": 41
+      },
+      {
+        "capture": "history_only",
+        "moves": [
+          "unknown",
+          "unknown",
+          "end_of_capture"
+        ],
+        "count": 17
+      },
+      {
+        "capture": "history_only",
+        "moves": [
+          "unknown",
+          "unknown",
+          "unknown",
+          "end_of_capture"
+        ],
+        "count": 7
+      },
+      {
+        "capture": "history_only",
+        "moves": [
+          "unknown",
+          "unknown",
+          "unknown",
+          "unknown",
+          "continues_beyond_prefix"
+        ],
+        "count": 8
+      },
+      {
+        "capture": "message_only",
+        "moves": [
+          "suppressed"
+        ],
+        "count": 6
+      }
+    ]
+  },
+  "snapshot_digest": "d0544c8d239141782d51616e250895634ae4b3eb9b6982e7931b896f0baabbef"
+}

@@ -36,8 +36,9 @@ def expand_sources(config):
                 if fmt=="codex-session" and source.get("human_facing_only",False):
                     try:
                         with p.open() as file:
-                            origin=json.loads(file.readline()).get("payload",{}).get("source")
-                        if not isinstance(origin,str) or origin not in ("vscode","cli","desktop","exec"):continue
+                            meta=json.loads(file.readline()).get("payload",{})
+                            origin=meta.get("source")
+                        if not isinstance(origin,str) or origin not in ("vscode","cli","desktop","exec") or meta.get("thread_source") not in (None,"user"):continue
                     except (OSError,ValueError,AttributeError):continue
                 key=(str(p),fmt,h)
                 if key in seen:continue
@@ -58,7 +59,7 @@ def refresh(config_path,limit):
             stat=p.stat();key=str(p)+"\0"+fmt+"\0"+h
             fp=[stat.st_mtime_ns,stat.st_size]
             entry=cache.get(key)
-            if entry and entry["fingerprint"]==fp:
+            if entry and entry["fingerprint"]==fp and entry["status"]!="failed":
                 active[key]=entry
             elif stat.st_size>max_bytes:
                 active[key]={"fingerprint":fp,"status":"skipped","records":[]}
@@ -87,6 +88,7 @@ def refresh(config_path,limit):
 def publish(snapshot,repo,user):
     validate_snapshot(snapshot)
     if snapshot["inputs"]==0:raise ValueError("refusing empty public snapshot")
+    if snapshot["coverage"]["pending"] or snapshot["coverage"]["failed"]:return "incomplete scan; previous snapshot retained"
     if not repo.startswith(user+"/") or repo.count("/")!=1:raise ValueError("repository must be owned by the explicit publishing account")
     token=subprocess.check_output(["gh","auth","token","--user",user],text=True).strip()
     env={**os.environ,"GH_TOKEN":token}
@@ -100,8 +102,8 @@ def publish(snapshot,repo,user):
     if {k:v for k,v in prev.items() if k!="generated_at"}=={k:v for k,v in snapshot.items() if k!="generated_at"}:
         return "unchanged"
     # Never replace an earlier fuller corpus with an empty/accidentally incomplete scan.
-    if prev.get("schema")==snapshot["schema"] and snapshot["inputs"]<prev.get("inputs",0) and snapshot["coverage"]["pending"]>0:
-        return "pending backfill; previous snapshot retained"
+    if prev.get("schema")==snapshot["schema"] and snapshot["inputs"]<prev.get("inputs",0) :
+        return "smaller census requires explicit review; previous snapshot retained"
     body={"message":"Update aggregate ATIF analytics snapshot","sha":old["sha"],"content":base64.b64encode((json.dumps(snapshot,indent=2)+"\n").encode()).decode()}
     api(path,"--method","PUT","--input","-",input=json.dumps(body))
     return "published aggregate snapshot"
@@ -143,9 +145,13 @@ def main():
     else:print(publish(json.loads(ns.snapshot.read_text()),ns.repo,ns.user))
 
 def run_semantic(config,limit,do_publish):
-    from .semantic_runner import refresh_semantic,publish_semantic
+    from .semantic_runner import refresh_semantic,publish_semantic,read_ready_flow
     s=refresh_semantic(config,max(1,limit))
     print(json.dumps({"semantic_inputs":s["inputs"],"semantic_sessions":s["sessions"],"coverage":s["coverage"]}))
     if do_publish:
-        cfg=json.loads(Path(config).expanduser().read_text())["publish"]
-        print(publish_semantic(s,cfg["repo"],cfg["user"]))
+        cfg=json.loads(Path(config).expanduser().read_text())
+        if not cfg.get("semantic",{}).get("publish_paired",False):
+            print("paired publication disabled; enable after reviewing the complete local snapshot")
+            return
+        flow=read_ready_flow(Path(cfg["state_dir"]).expanduser(),s)
+        print(publish_semantic(s,cfg["publish"]["repo"],cfg["publish"]["user"],flow))

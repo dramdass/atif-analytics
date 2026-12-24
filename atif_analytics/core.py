@@ -62,10 +62,13 @@ def timestamp(value):
         except ValueError:return None
     return None
 
+def validate_trajectory_shape(obj):
+    if not isinstance(obj,dict) or obj.get("schema_version") not in {f"ATIF-v1.{i}" for i in range(9)} or not isinstance(obj.get("steps"),list):
+        raise ValueError("expected a supported ATIF v1 trajectory")
+
 def summarize_trajectory(obj, harness):
     if harness not in HARNESSES: raise ValueError("unrecognized harness label")
-    if not isinstance(obj,dict) or not str(obj.get("schema_version","")).startswith("ATIF-") or not isinstance(obj.get("steps"),list):
-        raise ValueError("expected an ATIF trajectory")
+    validate_trajectory_shape(obj)
     steps=obj["steps"]
     messages=[(human_text(s),timestamp(s.get("timestamp"))) for s in steps if isinstance(s,dict)]
     messages=[(m,d) for m,d in messages if m]

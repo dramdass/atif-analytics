@@ -66,7 +66,10 @@ def trajectories(path,fmt):
     if fmt=="claude-history":
         yield from claude_history(path);return
     if fmt=="atif":
-        yield json.loads(path.read_text(encoding="utf-8"));return
+        from .core import validate_trajectory_shape
+        obj=json.loads(path.read_text(encoding="utf-8"))
+        validate_trajectory_shape(obj)
+        yield obj;return
     if fmt=="antigravity-transcript":
         yield antigravity(path);return
     if fmt=="gemini-session":

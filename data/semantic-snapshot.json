@@ -1,45 +1,46 @@
 {
-  "schema": "atif-analytics/semantic-v1",
-  "classifier": "bge-small-en-v1.5-qwen4b-context-v6",
-  "generated_at": "2026-12-24T04:23:21Z",
-  "inputs": 14937,
-  "sessions": 371,
+  "schema": "atif-analytics/semantic-v2",
+  "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
+  "generated_at": "2026-12-24T08:57:47Z",
+  "inputs": 14892,
+  "sessions": 366,
   "topics": {
-    "inference": 4108,
-    "agents": 3650,
-    "world": 1847,
-    "cloud": 1388,
-    "writing": 1987,
-    "product": 635,
-    "career": 169,
-    "personal": 229,
-    "mixed": 270,
-    "coordination": 63,
-    "unknown": 591
+    "inference": 3995,
+    "agents": 4087,
+    "world": 1808,
+    "cloud": 1430,
+    "writing": 1908,
+    "product": 498,
+    "career": 163,
+    "personal": 196,
+    "mixed": 319,
+    "coordination": 56,
+    "unknown": 432
   },
   "resolution": {
-    "direct": 4752,
-    "context": 9409,
-    "adjudicated": 81,
+    "direct": 4981,
+    "context": 9310,
+    "adjudicated": 65,
     "mixed": 104,
-    "unresolved": 591
+    "unresolved": 432
   },
   "intents": {
-    "hypothesis": 716,
-    "experimental_design": 421,
-    "correction": 1478,
-    "architecture": 326,
-    "implementation": 2265,
-    "question": 865,
-    "approval": 1301,
-    "other": 7565
+    "hypothesis": 667,
+    "experimental_design": 366,
+    "correction": 2838,
+    "architecture": 258,
+    "implementation": 2246,
+    "question": 1064,
+    "approval": 1155,
+    "other": 6298
   },
   "followthrough": {
-    "tool_activity": 883,
-    "response_only": 477,
-    "no_response": 58,
-    "history_only": 3788,
-    "verification_activity": 423
+    "tool_activity": 1015,
+    "response_only": 478,
+    "no_response": 56,
+    "history_only": 4800,
+    "message_only": 26,
+    "verification_activity": 501
   },
   "formal": {
     "inputs": 30,
@@ -49,39 +50,44 @@
   },
   "by_intent": {
     "hypothesis": {
-      "tool_activity": 78,
-      "response_only": 22,
-      "no_response": 5,
-      "history_only": 611,
-      "verification_activity": 38
+      "tool_activity": 68,
+      "response_only": 19,
+      "no_response": 4,
+      "history_only": 575,
+      "message_only": 1,
+      "verification_activity": 32
     },
     "experimental_design": {
-      "tool_activity": 83,
-      "response_only": 88,
-      "no_response": 4,
-      "history_only": 246,
-      "verification_activity": 50
+      "tool_activity": 75,
+      "response_only": 82,
+      "no_response": 3,
+      "history_only": 203,
+      "message_only": 3,
+      "verification_activity": 44
     },
     "correction": {
-      "tool_activity": 288,
-      "response_only": 228,
-      "no_response": 30,
-      "history_only": 932,
-      "verification_activity": 165
+      "tool_activity": 407,
+      "response_only": 247,
+      "no_response": 31,
+      "history_only": 2138,
+      "message_only": 15,
+      "verification_activity": 241
     },
     "architecture": {
-      "tool_activity": 35,
-      "response_only": 11,
+      "tool_activity": 29,
+      "response_only": 9,
       "no_response": 0,
-      "history_only": 280,
-      "verification_activity": 20
+      "history_only": 219,
+      "message_only": 1,
+      "verification_activity": 15
     },
     "implementation": {
-      "tool_activity": 399,
-      "response_only": 128,
-      "no_response": 19,
-      "history_only": 1719,
-      "verification_activity": 150
+      "tool_activity": 436,
+      "response_only": 121,
+      "no_response": 18,
+      "history_only": 1665,
+      "message_only": 6,
+      "verification_activity": 169
     }
   },
   "sources": [
@@ -97,8 +103,8 @@
     },
     {
       "harness": "Codex",
-      "inputs": 896,
-      "sessions": 152
+      "inputs": 851,
+      "sessions": 147
     },
     {
       "harness": "Pi",
@@ -112,8 +118,8 @@
     }
   ],
   "coverage": {
-    "discovered": 223,
-    "processed": 221,
+    "discovered": 218,
+    "processed": 216,
     "failed": 0,
     "skipped": 2,
     "pending": 0

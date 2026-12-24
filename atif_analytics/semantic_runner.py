@@ -1,34 +1,72 @@
-"""Incremental local semantic scan and publication of a dedicated aggregate."""
-import base64,fcntl,json,os,subprocess
+"""Incremental local semantic scan and atomic paired aggregate publication."""
+import base64,fcntl,hashlib,importlib.metadata,importlib.util,json,os,subprocess
 from pathlib import Path
 from .cli import atomic,expand_sources
 from .adapters import trajectories
-from .semantic import CLASSIFIER,EmbedClient,ResidualClient,analyze_run,aggregate_semantic,validate_semantic
+from .flow import SCHEMA as FLOW_SCHEMA, aggregate_flow, validate_flow
+from .semantic import CLASSIFIER,EmbedClient,ResidualClient,analyze_run,aggregate_semantic,validate_semantic,dedup_semantic,compile_private_aliases
+
+CACHE_CONTRACT="flow-cache-v1"
+
+def cache_identity(options):
+    """Private cache fingerprint: config + model/algorithm + shared converter."""
+    converter=hashlib.sha256()
+    spec=importlib.util.find_spec("atif_evals")
+    if spec and spec.submodule_search_locations:
+        root=Path(next(iter(spec.submodule_search_locations)))
+        for f in sorted([root/"interaction.py",*(root/"convert").rglob("*.py")]):
+            if f.is_file():converter.update(str(f.relative_to(root)).encode()+b"\0"+f.read_bytes())
+    try:version=importlib.metadata.version("atif-evals")
+    except importlib.metadata.PackageNotFoundError:version="standalone"
+    # The aliases and local model paths remain local; their digest is *not*
+    # part of the published snapshot, where private terms must not appear.
+    value={"contract":CACHE_CONTRACT,"classifier":CLASSIFIER,"flow":FLOW_SCHEMA,
+           "converter":version,"converter_digest":converter.hexdigest(),
+           "topic_aliases":options.get("topic_aliases",{}),
+           "python":options.get("python"),"residual":options.get("residual",{})}
+    return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+def file_fingerprint(p):
+    st=p.stat();return [st.st_mtime_ns,st.st_size]
+
+def complete(snapshot):
+    return (snapshot["inputs"]>0 and snapshot["coverage"]["pending"]==0
+            and snapshot["coverage"]["failed"]==0)
 
 def refresh_semantic(config_path,limit=250):
     cfg=json.loads(Path(config_path).expanduser().read_text())
     options=cfg["semantic"]
+    compiled=compile_private_aliases(options.get("topic_aliases"))
+    identity=cache_identity(options)
     state=Path(cfg["state_dir"]).expanduser()
     state.mkdir(mode=0o700,parents=True,exist_ok=True)
     sources=expand_sources(cfg)
     with (state/"semantic.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        path=state/"semantic-cache.json"
-        old=json.loads(path.read_text()) if path.exists() else {}
-        cache=old.get("entries",{}) if old.get("classifier")==CLASSIFIER else {}
+        # A staging cache can be incomplete and never replaces the last good
+        # cache or aggregate pair. Resume by contract + private config identity.
+        path=state/"semantic-cache.json"; staging=state/"semantic-work-cache.json"
+        def entries(p):
+            if not p.exists():return {}
+            o=json.loads(p.read_text())
+            return o.get("entries",{}) if (o.get("classifier")==CLASSIFIER and o.get("cache_identity")==identity and o.get("contract")==CACHE_CONTRACT) else {}
+        cache={**entries(path),**entries(staging)}
         active={};work=[]
         for p,fmt,h in sources:
-            try:st=p.stat()
-            except OSError:continue
-            key=str(p)+"\0"+fmt+"\0"+h; fp=[st.st_mtime_ns,st.st_size]
+            key=str(p)+"\0"+fmt+"\0"+h
+            try:fp=file_fingerprint(p)
+            except OSError:continue # remains pending, never silently dropped
             entry=cache.get(key)
-            if entry and entry["fingerprint"]==fp and entry["status"]!="failed":active[key]=entry
-            elif st.st_size>int(cfg.get("max_file_bytes",150000000)):active[key]={"fingerprint":fp,"status":"skipped","records":[]}
+            if (entry and entry["fingerprint"]==fp and entry["status"]!="failed"
+                and all("flow" in r for r in entry["records"])):active[key]=entry
+            elif fp[1]>int(cfg.get("max_file_bytes",150000000)):active[key]={"fingerprint":fp,"status":"skipped","records":[]}
             else:work.append((p,fmt,h,key,fp))
         work.sort(key=lambda x:x[4][0],reverse=True)
-        # History projection is large in turns but small on disk. Schedule
-        # other recent changes after it, and resume incomplete scans.
+        # History projection is large in turns but small on disk. Process it
+        # first, then recent changes, within explicit count and byte bounds.
         work.sort(key=lambda x:x[1]!="claude-history")
+        def envelope(entries):
+            return {"classifier":CLASSIFIER,"cache_identity":identity,"contract":CACHE_CONTRACT,"entries":entries}
         model=None; residual=None;used=0;jobs=0
         try:
             if work:
@@ -38,43 +76,110 @@ def refresh_semantic(config_path,limit=250):
             for p,fmt,h,key,fp in work:
                 if jobs>=limit or (jobs and used+fp[1]>int(options.get("max_batch_bytes",750000000))):break
                 try:
-                    records=[r for obj in trajectories(p,fmt) if (r:=analyze_run(obj,h,model,residual))]
+                    records=[r for obj in trajectories(p,fmt) if (r:=analyze_run(obj,h,model,residual,private_aliases=compiled))]
+                    if file_fingerprint(p)!=fp:raise ValueError("source changed during scan")
                     active[key]={"fingerprint":fp,"status":"processed","records":records}
                 except Exception:
+                    # Never persist error text; it can contain private input.
                     active[key]={"fingerprint":fp,"status":"failed","records":[]}
                 used+=fp[1];jobs+=1
-                if jobs%10==0:atomic(path,{"classifier":CLASSIFIER,"entries":{**cache,**active}})
+                if jobs%10==0:atomic(staging,envelope({**cache,**active}))
         finally:
             if model:model.close()
             if residual:residual.close()
+        # Final source census: do not publish if a previously cached source
+        # changed, was deleted, or a new eligible source appeared mid-scan.
+        end_sources=expand_sources(cfg)
+        end_keys=set()
+        for p,fmt,h in end_sources:
+            key=str(p)+"\0"+fmt+"\0"+h;end_keys.add(key)
+            e=active.get(key)
+            if e is not None:
+                try:unchanged=file_fingerprint(p)==e["fingerprint"]
+                except OSError:unchanged=False
+                if not unchanged:active.pop(key,None)
+        active={key:e for key,e in active.items() if key in end_keys}
         status={k:sum(e["status"]==k for e in active.values()) for k in ("processed","failed","skipped")}
-        status.update(discovered=len(sources),pending=len(sources)-len(active))
-        s=aggregate_semantic([r for e in active.values() for r in e["records"]],status)
-        atomic(path,{"classifier":CLASSIFIER,"entries":active})
-        atomic(state/"semantic-snapshot.json",s)
+        status.update(discovered=len(end_sources),pending=len(end_sources)-len(active))
+        rows=dedup_semantic([r for e in active.values() for r in e["records"]])
+        s=aggregate_semantic(rows,status)
+        # Only close-label caches stay on disk. An incomplete scan can be
+        # reported to the caller, but the last complete snapshots stay intact.
+        atomic(staging,envelope(active))
+        if complete(s):
+            flow=aggregate_flow(rows,s,k=options.get("flow_min_count",5))
+            validate_semantic(s);validate_flow(flow,s)
+            previous=state/"semantic-snapshot.json"
+            if previous.exists() and json.loads(previous.read_text()).get("inputs",0)>s["inputs"]:
+                # A completed smaller census is available for explicit review,
+                # not automatic promotion or publication.
+                atomic(state/"candidate-flow-snapshot.json",flow)
+                atomic(state/"candidate-semantic-snapshot.json",s)
+                return s
+            # Preserve one original cache for private before/after diagnostics.
+            if path.exists() and json.loads(path.read_text()).get("classifier")!=CLASSIFIER:
+                backup=state/"semantic-cache-before-flow.json"
+                if not backup.exists():atomic(backup,json.loads(path.read_text()))
+            # Each file uses atomic replacement. The shared metadata and
+            # digest allow readers to reject any momentary mismatched pair.
+            atomic(state/"flow-snapshot.json",flow)
+            atomic(previous,s)
+            atomic(path,envelope(active))
         return s
 
-def publish_semantic(snapshot,repo,user):
+def read_ready_flow(state,semantic):
+    if not complete(semantic):return None
+    p=Path(state)/"flow-snapshot.json"
+    if not p.exists():return None
+    v=json.loads(p.read_text())
+    try:return validate_flow(v,semantic)
+    except ValueError:return None
+
+def publish_semantic(snapshot,repo,user,flow=None):
+    """Commit both complete matching snapshots atomically to a fixed branch.
+
+    Git data API builds one tree/commit with both files, then fast-forwards
+    the ref without force. A conflict leaves the published pair unchanged.
+    """
     validate_semantic(snapshot)
-    if snapshot["inputs"]==0 or snapshot["coverage"]["pending"] or snapshot["coverage"]["failed"]:
-        return "incomplete semantic scan; public snapshot retained"
+    if not complete(snapshot):return "incomplete semantic scan; public snapshot retained"
+    if flow is None:return "matching flow snapshot unavailable; public snapshot retained"
+    validate_flow(flow,snapshot)
     if not repo.startswith(user+"/") or repo.count("/")!=1:raise ValueError("repo identity mismatch")
     token=subprocess.check_output(["gh","auth","token","--user",user],text=True).strip()
     env={**os.environ,"GH_TOKEN":token}
-    def api(path,*args,input=None):
-        return subprocess.run(["gh","api",path,*args],input=input,text=True,capture_output=True,env=env)
-    ident=api("user")
-    if ident.returncode or json.loads(ident.stdout).get("login")!=user:raise ValueError("GitHub identity mismatch")
-    # Fixed path and fixed schema; no dynamic file names or transcript text.
-    path=f"repos/{repo}/contents/data/semantic-snapshot.json"
-    old=api(path)
-    body={"message":"Update aggregate semantic collaboration analytics","content":base64.b64encode((json.dumps(snapshot,indent=2)+"\n").encode()).decode()}
-    if old.returncode==0:
-        remote=json.loads(old.stdout); prev=json.loads(base64.b64decode(remote["content"]))
-        if {k:v for k,v in snapshot.items() if k!="generated_at"}=={k:v for k,v in prev.items() if k!="generated_at"}:return "semantic aggregate unchanged"
-        if prev.get("inputs",0)>snapshot["inputs"]:return "smaller corpus; public semantic snapshot retained"
-        body["sha"]=remote["sha"]
-    elif "HTTP 404" not in old.stderr:raise RuntimeError("semantic snapshot read failed")
-    result=api(path,"--method","PUT","--input","-",input=json.dumps(body))
-    if result.returncode:raise RuntimeError("semantic snapshot publish failed")
-    return "published semantic aggregate"
+    def api(path,*args,input=None,missing=False):
+        result=subprocess.run(["gh","api",path,*args],input=json.dumps(input) if input is not None else None,text=True,capture_output=True,env=env)
+        if result.returncode:
+            if missing and "HTTP 404" in result.stderr:return None
+            raise RuntimeError("paired aggregate GitHub API operation failed")
+        return json.loads(result.stdout)
+    if api("user").get("login")!=user:raise ValueError("GitHub identity mismatch")
+    remote=api(f"repos/{repo}")
+    if remote.get("owner",{}).get("login")!=user:raise ValueError("repo ownership mismatch")
+    branch=remote["default_branch"]
+    if not isinstance(branch,str) or not branch or branch.startswith("/") or ".." in branch:raise ValueError("invalid default branch")
+    ref_path=f"repos/{repo}/git/refs/heads/{branch}"
+    head=api(ref_path)["object"]["sha"]
+    commit=api(f"repos/{repo}/git/commits/{head}")
+    folders={"data/semantic-snapshot.json":snapshot,"data/flow-snapshot.json":flow}
+    prev={}
+    for name in folders:
+        old=api(f"repos/{repo}/contents/{name}?ref={head}",missing=True)
+        if old:prev[name]=json.loads(base64.b64decode(old["content"]))
+    old_sem=prev.get("data/semantic-snapshot.json",{})
+    if old_sem.get("inputs",0)>snapshot["inputs"]:return "smaller corpus; public snapshot retained"
+    def stable(obj):return {k:v for k,v in obj.items() if k!="generated_at"}
+    if all(name in prev and stable(prev[name])==stable(value) for name,value in folders.items()):return "paired aggregate unchanged"
+    tree=[]
+    for name,value in folders.items():
+        content=base64.b64encode((json.dumps(value,indent=2)+"\n").encode()).decode()
+        blob=api(f"repos/{repo}/git/blobs","--method","POST","--input","-",input={"content":content,"encoding":"base64"})
+        tree.append({"path":name,"mode":"100644","type":"blob","sha":blob["sha"]})
+    new_tree=api(f"repos/{repo}/git/trees","--method","POST","--input","-",input={"base_tree":commit["tree"]["sha"],"tree":tree})
+    new_commit=api(f"repos/{repo}/git/commits","--method","POST","--input","-",input={"message":"Refresh matched semantic and conversation flow aggregates","tree":new_tree["sha"],"parents":[head]})
+    # Avoid knowingly updating a changed remote ref; the service also rejects
+    # non-fast-forward changes if another writer wins after this check.
+    if api(ref_path)["object"]["sha"]!=head:return "public branch changed; paired aggregate retained"
+    api(ref_path,"--method","PATCH","--input","-",input={"sha":new_commit["sha"],"force":False})
+    return "published paired semantic and flow aggregates"

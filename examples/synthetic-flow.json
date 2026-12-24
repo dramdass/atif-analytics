@@ -1,0 +1,122 @@
+{
+  "schema": "atif-analytics/flow-v1",
+  "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "inputs": 78,
+  "sessions": 27,
+  "coverage": {
+    "discovered": 27,
+    "processed": 27,
+    "failed": 0,
+    "skipped": 0,
+    "pending": 0
+  },
+  "privacy": {
+    "min_count": 5
+  },
+  "intent_resolution": {
+    "classified": 71,
+    "explicit_other": 0,
+    "abstained": 7
+  },
+  "semantic_digest": "e69d4f05bc2a9b65ce30846997643ab8d796bde37a0d1b7cb40e5bce35e11cd7",
+  "intervention": {
+    "total": 49,
+    "observable": 31,
+    "paths": [
+      {
+        "intent": "correction",
+        "capture": "full",
+        "action": "tool_activity",
+        "next_move": "implementation",
+        "count": 8
+      },
+      {
+        "intent": "experimental_design",
+        "capture": "message_only",
+        "action": "not_observable",
+        "next_move": "implementation",
+        "count": 6
+      },
+      {
+        "intent": "hypothesis",
+        "capture": "full",
+        "action": "verification_like",
+        "next_move": "correction",
+        "count": 8
+      },
+      {
+        "intent": "implementation",
+        "capture": "full",
+        "action": "no_response",
+        "next_move": "none",
+        "count": 6
+      },
+      {
+        "intent": "implementation",
+        "capture": "full",
+        "action": "response_only",
+        "next_move": "question",
+        "count": 8
+      },
+      {
+        "intent": "implementation",
+        "capture": "message_only",
+        "action": "not_observable",
+        "next_move": "none",
+        "count": 6
+      },
+      {
+        "intent": "suppressed",
+        "capture": "suppressed",
+        "action": "suppressed",
+        "next_move": "suppressed",
+        "count": 7
+      }
+    ]
+  },
+  "trajectories": {
+    "total": 27,
+    "max_inputs": 4,
+    "paths": [
+      {
+        "capture": "full",
+        "moves": [
+          "hypothesis",
+          "correction",
+          "implementation",
+          "question",
+          "continues_beyond_prefix"
+        ],
+        "count": 8
+      },
+      {
+        "capture": "full",
+        "moves": [
+          "suppressed"
+        ],
+        "count": 7
+      },
+      {
+        "capture": "history_only",
+        "moves": [
+          "experimental_design",
+          "unknown",
+          "approval",
+          "end_of_capture"
+        ],
+        "count": 6
+      },
+      {
+        "capture": "message_only",
+        "moves": [
+          "experimental_design",
+          "implementation",
+          "end_of_capture"
+        ],
+        "count": 6
+      }
+    ]
+  },
+  "snapshot_digest": "035c16fe31c4cdbcc2d87598007fbdbfc46b00c22a3e464eaa0416de4c01f91b"
+}

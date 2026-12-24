@@ -30,12 +30,12 @@ python -m atif_analytics analyze ./atif --harness ATIF
 python -m unittest discover -s tests -v
 ```
 
-For harness adapters, install ATIF-evals v0.1.2 and its pinned Harbor
+For harness adapters, install ATIF-evals v0.1.3 and its pinned Harbor
 dependency. The in-memory interface removes intermediate converted files.
-The v0.1.1 conversion path remains compatible.
+ATIF-evals v0.1.3 supplies shared normalized intervention windows. The legacy v0.1.1 conversion path remains compatible, but upgrade for shared action semantics.
 
 ```sh
-uv run --with 'atif-evals @ git+https://github.com/dramdass/atif-evals@v0.1.1' \
+uv run --with 'atif-evals @ git+https://github.com/dramdass/atif-evals@v0.1.3' \
   python -m atif_analytics refresh --config ~/.config/atif-analytics/config.json
 ```
 
@@ -97,7 +97,7 @@ or insufficient evidence.
 The atlas distinguishes direct, context-attributed and model-adjudicated
 inputs. Intent labels describe hypotheses, experiment design, corrections,
 architecture decisions, requests to build or change code, approvals and other input.
-These rules and model thresholds need calibration against human labels.
+These rules and model thresholds need calibration against independent human labels. In classifier v7, explicit miscellaneous input and abstention are distinguished in the flow snapshot (legacy semantic-v2 combines them as `other`). Private `semantic.topic_aliases` may map known literal project phrases to existing topic classes. Aliases never leave the machine; their configuration can affect topic coverage.
 
 For an intervention with a retained agent response window, the collector
 counts tool activity, responses and verification-like calls before the next
@@ -105,9 +105,15 @@ human input. History-only and message-only captures have separate coverage.
 A tool call does not prove success or causal contribution. Formal-method
 markers count explicit references and recorded model-check invocations.
 
+## Conversation flows
+
+The paired `atif-analytics/flow-v1` snapshot contains counts of complete observed intervention paths (human intent → capture → recorded action → next human move). These are actual window-level combinations, not products of independently aggregated marginals. Actions are exclusive: `not_observable` for partial capture, `verification_like` for a lexical verification tool marker, `tool_activity` for other recorded tool calls, `response_only` for agent text, and `no_response` when nothing is recorded. A verification-like call is not a verified success. `unknown` means a next input exists but intent was not resolved; `none` means no later human input was retained in that capture. The second flow contains up to the first four human moves of each deduplicated session, with explicit terminal or continuation markers. Neither chart measures causal impact or complete conversation length.
+
+Rare paths are coarsened with default minimum count 5, including a complementary suppression guard; totals reconcile without exposing independent rare cross-tabs. Configuration `semantic.flow_min_count` can increase the threshold. Exact aggregate semantic counts remain separate. Both files have matching metadata and a SHA-256 binding computed over canonical JSON, excluding generation time. The digest checks pairing and integrity; it is not an authenticity signature. [Synthetic flow](examples/synthetic-flow.json) and [paired semantic example](examples/synthetic-semantic-flow.json) contain fictional counts only. Readers must validate the pair before drawing flows. ATIF v2 is not supported by the v1 adapter.
+
 ## Review and calibrate
 
-The proposed ATIF-evals v0.1.2 integration scores independent topic labels,
+The ATIF-evals v0.1.3 integration scores independent topic labels,
 separate from outcome benchmarks. The analytics export works independently;
 the review and scoring commands require the updated ATIF-evals checkout.
 
@@ -147,8 +153,12 @@ python -m atif_analytics refresh --config ~/.config/atif-analytics/config.json -
 ```
 
 The scheduled refresh runs optional semantic analysis after the standard
-aggregate scan. Incomplete semantic scans leave the prior public snapshot
-in place. Use launchd, a systemd timer or cron to schedule refreshes.
+aggregate scan. Semantic and flow snapshots publish as one Git commit only
+when `semantic.publish_paired` is explicitly enabled. First run locally without
+`--publish`; review the aggregate pair and coverage before enabling it.
+Incomplete, changed-source or smaller-corpus scans retain the previous pair.
+A private staging cache permits resumption without replacing the last known
+complete pair. Use launchd, a systemd timer or cron to schedule refreshes.
 
 Test fixtures and example review data are synthetic. Keep private configs,
 transcripts, model embeddings and review windows out of Git.
