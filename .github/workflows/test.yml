@@ -7,33 +7,51 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python: ["3.11", "3.12", "3.13"]
+        python: ["3.11.15", "3.12.13", "3.13.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          version: "0.11.6"
           python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -s tests -v
+      - run: uv python install "${{ matrix.python }}"
+      - run: |
+          "$(uv python find --managed-python '${{ matrix.python }}')" -m unittest discover -s tests -v
 
   cross-repo:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: dramdass/atif-visuals
-          ref: 7ecd59718c550b0e1b702188f7036688c9f8b0bd
+          ref: 481d948d4970a94c98a952b3ba41fa06b9404608 # v0.1.5
           path: visuals-consumer
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          python-version: "3.13"
-      - uses: actions/setup-node@v4
+          repository: dramdass/atif-evals
+          ref: 81d5b8374b530ca9cf6686d190f588c91c79f391 # v0.1.7
+          path: evals-upstream
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
-          node-version: '22'
-      - run: python -m pip install "atif-evals @ git+https://github.com/dramdass/atif-evals.git@v0.1.3"
-      - run: python -m unittest discover -s tests -v
+          version: "0.11.6"
+          python-version: "3.13.13"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.2'
+      - run: uv --directory evals-upstream sync --locked --python 3.13.13
+      - run: evals-upstream/.venv/bin/python -m unittest discover -s tests -v
         env:
           ATIF_VISUALS_JS: ${{ github.workspace }}/visuals-consumer/atif-visuals.js
-
-      - run: python -m atif_analytics diagnose examples/diagnose > /tmp/diagnose.json
-      - run: diff -u examples/diagnose-expected.json /tmp/diagnose.json
+      - name: Offline diagnostic fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/atif-empty-home"
+          sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/evals-upstream/.venv/bin/python" -m atif_analytics diagnose examples/diagnose > /tmp/diagnose.json
+          diff -u examples/diagnose-expected.json /tmp/diagnose.json
+      - run: git -C evals-upstream diff --exit-code -- uv.lock
