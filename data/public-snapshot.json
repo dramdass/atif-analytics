@@ -1,8 +1,8 @@
 {
   "schema": "atif-analytics/v1",
   "classifier": "local-rules-v1",
-  "generated_at": "2026-12-25T23:18:10Z",
-  "inputs": 14735,
+  "generated_at": "2026-12-25T23:48:29Z",
+  "inputs": 14741,
   "sessions": 339,
   "first_date": "2026-03-31",
   "last_date": "2026-12-25",
@@ -13,7 +13,7 @@
     "cloud": 450,
     "writing": 585,
     "mixed": 276,
-    "unknown": 7300
+    "unknown": 7306
   },
   "steering": {
     "correction": 916,
@@ -48,7 +48,7 @@
     },
     {
       "harness": "Antigravity",
-      "inputs": 126,
+      "inputs": 132,
       "sessions": 7
     }
   ],
