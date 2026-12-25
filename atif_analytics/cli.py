@@ -148,7 +148,7 @@ def main():
     a=sub.add_parser("analyze",help="Read explicit ATIF files or directories")
     a.add_argument("paths",nargs="+",type=Path);a.add_argument("--harness",choices=HARNESSES,default="ATIF")
     dg=sub.add_parser("diagnose",help="local observable-response diagnostic report over explicit trace files")
-    dg.add_argument("paths",nargs="+",type=Path);dg.add_argument("--from",dest="fmt",choices=FORMATS,default="atif");dg.add_argument("--private-queue",type=Path);dg.add_argument("--queue-limit",type=int,default=10)
+    dg.add_argument("paths",nargs="+",type=Path);dg.add_argument("--from",dest="fmt",choices=[f for f in FORMATS if f!="harbor-job"],default="atif");dg.add_argument("--private-queue",type=Path);dg.add_argument("--queue-limit",type=int,default=10)
     r=sub.add_parser("refresh",help="Incrementally convert configured sources, aggregate, and optionally publish")
     r.add_argument("--config",required=True);r.add_argument("--limit",type=int,default=250);r.add_argument("--publish",action="store_true")
     rv=sub.add_parser("review-bundle",help="export a bounded, private ATIF topic review sample for atif-evals")

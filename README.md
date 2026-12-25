@@ -187,7 +187,23 @@ Other shared formats include `pi-session`, `gemini-session`,
 `antigravity-transcript`, `otel` and `claude-history`. A history file includes
 all eligible records in that file; select smaller authorized files when needed.
 A diagnostic report covers only explicitly selected traces, not the collector’s
-deduplicated global corpus.
+deduplicated global corpus. To inspect a vendor candidate in the review UI, use
+the exact same, unchanged source and pinned normalizer for both commands:
+
+```sh
+umask 077
+mkdir -p "$HOME/private-atif/review-codex"
+python -m atif_analytics diagnose --from codex-session /path/to/selected-session.jsonl \
+  --private-queue "$HOME/private-atif/codex-queue.json"
+atif-evals convert /path/to/selected-session.jsonl --from codex-session --out "$HOME/private-atif/review-codex"
+atif-evals review "$HOME/private-atif/review-codex" --data "$HOME/private-atif/codex-labels"
+```
+
+The output filenames and original trajectory IDs let you locate the candidate
+step in the review UI. Use a private directory for normalized traces and labels;
+these contain raw trace data. Harbor jobs are directories; normalize them
+explicitly with `atif-evals convert /path/to/job --from harbor-job --out /private/atif`
+before running `diagnose /private/atif`.
 
 **Your own mixed-harness traces in one report:** keep a private directory outside any Git
 checkout, with one normalized ATIF folder per source. For vendor logs use
