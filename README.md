@@ -35,7 +35,7 @@ python -m unittest discover -s tests -v
 
 For harness adapters, use Python 3.12 or later and install ATIF-evals v0.1.3
 with its pinned Harbor dependency. The in-memory interface removes intermediate converted files.
-ATIF-evals v0.1.3 supplies shared normalized intervention windows. The legacy v0.1.1 conversion path remains compatible, but upgrade for shared action semantics.
+ATIF-evals v0.1.3 supplies shared normalized intervention windows. Use the pinned v0.1.3 release for shared action semantics and review workflows.
 
 ```sh
 uv run --no-project --isolated --python 3.12 --with 'atif-evals @ git+https://github.com/dramdass/atif-evals@v0.1.3' \
@@ -147,6 +147,81 @@ A consuming site can link each approved public project ID to its public case
 study or reproducible artifacts. Do not publish raw trajectories from private
 sessions merely because a project is public.
 
+## Diagnose recorded collaboration
+
+Turn a batch of ATIF trajectories into a local review plan without a model,
+embedding download, upload, or a collector config. The report groups observed
+response windows, evidence-request wording and candidate review slices using the
+same response-window semantics as ATIF-evals. It distinguishes partial capture
+(where tool follow-through is not observable) from full capture. Counts indicate
+**places to inspect**, not independently established failures or success rates.
+
+Run the synthetic, checked-in fixture from the repository root (Python 3.12+):
+
+```sh
+uv run --no-project --isolated --python 3.12 --with 'atif-evals @ git+https://github.com/dramdass/atif-evals@v0.1.3' \
+  python -m atif_analytics diagnose examples/diagnose
+```
+
+The exact expected output is [here](examples/diagnose-expected.json). In six
+recorded inputs across two trajectories, three response windows are observable;
+the partial capture is not counted as missing verification. Two observed
+evidence-marker inputs have no verification-like recorded call, one is followed
+by no response, and the report identifies candidate review slices.
+
+**Selected vendor logs without copying or converting to disk:** use the same
+normalizers as ATIF-evals, one explicit format at a time. No live corpus config
+or cache is accessed or changed. For example, in the pinned environment:
+
+```sh
+python -m atif_analytics diagnose --from codex-session /path/to/selected-session.jsonl
+python -m atif_analytics diagnose --from claude-session /path/to/selected-session.jsonl
+```
+
+Other shared formats include `pi-session`, `gemini-session`,
+`antigravity-transcript`, `otel` and `claude-history`. A history file includes
+all eligible records in that file; select smaller authorized files when needed.
+A diagnostic report covers only explicitly selected traces, not the collector’s
+deduplicated global corpus.
+
+**Your own mixed-harness traces in one report:** keep a private directory outside any Git
+checkout, with one normalized ATIF folder per source. For vendor logs use
+ATIF-evals' `convert` (see [supported adapters](https://github.com/dramdass/atif-evals#audit-your-own-runs)).
+For example, in an environment with ATIF-evals v0.1.3 installed:
+
+```sh
+umask 077
+mkdir -p "$HOME/private-atif/openai" "$HOME/private-atif/codex"
+atif-evals convert /path/to/chat.jsonl --from openai-chat --out "$HOME/private-atif/openai"
+atif-evals convert /path/to/codex-session.jsonl --from codex-session --out "$HOME/private-atif/codex"
+python -m atif_analytics diagnose "$HOME/private-atif/openai" "$HOME/private-atif/codex"
+```
+
+Use distinct trajectory IDs across selected folders; duplicate or missing IDs
+and malformed trajectories fail closed rather than guessing. No recursive
+discovery or active collector config is used. Files should come from an
+authorized, representative selection. The default JSON emits only closed labels,
+counts and suggested review steps (no IDs, timestamps, paths or messages).
+Prioritize capture coverage first: compare observable inputs to all inputs,
+then verification-marker windows only against observed evidence-marker inputs.
+It is a local diagnostic report, not a public privacy-qualified snapshot.
+
+To inspect individual candidate turns, explicitly request a new private queue:
+
+```sh
+python -m atif_analytics diagnose "$HOME/private-atif/openai" \
+  --private-queue "$HOME/private-atif/review-queue.json" --queue-limit 10
+atif-evals review "$HOME/private-atif/openai" --data "$HOME/private-atif/labels"
+```
+
+The queue is mode 0600, includes only original trajectory and step IDs, and
+is capped per nonexclusive slice. It is a deterministic inspection shortlist,
+not a random population sample; never commit it. In the local review app, use
+those IDs to inspect and independently label failure modes. Then use ATIF-evals
+`check`, `build` and `calibrate` on those labels to assess a scorer; do not
+treat a review slice as ground truth. Full capture can still be incomplete at
+the recorded boundary.
+
 ## Review and calibrate
 
 The ATIF-evals v0.1.3 integration scores independent topic labels,
@@ -171,8 +246,8 @@ directory. The manifest records the prediction and resolution method.
 The scoring command reports coverage, accuracy, selective accuracy, class
 confusion and session-resampled intervals per cohort and split.
 
-Older caches can replay selected sessions to recover their turn indexes.
-The exporter checks aggregate agreement before using those predictions.
+Refresh caches produced by an older fingerprint or classifier contract before exporting.
+The exporter rechecks each selected source before and after replay.
 The [synthetic audit](examples/synthetic-topic-audit.json) provides standalone
 examples for checking residual classification behavior, but evaluation on
 the actual corpus requires independent labels.
