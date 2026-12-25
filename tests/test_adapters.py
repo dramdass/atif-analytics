@@ -31,4 +31,15 @@ class TestAdapters(unittest.TestCase):
             p=Path(d)/"run.json";p.write_text(json.dumps({"schema_version":"ATIF-v1.8","trajectory_id":"test","steps":[{"source":"user","message":"Agent evaluation"}]}))
             self.assertEqual(summarize_trajectory(next(trajectories(p,"atif")),"ATIF")["inputs"],1)
 
+    def test_direct_v2_artifacts_are_explicitly_unsupported(self):
+        with tempfile.TemporaryDirectory() as d:
+            for suffix in (".atif.jsonl",".atif-e.jsonl",".atif.jsonl.gz",".atif-e.jsonl.gz"):
+                p=Path(d)/("run"+suffix)
+                p.write_text('{"type":"meta","meta":{"schema_version":"ATIF-v2.0"}}\n{"type":"step"}\n')
+                with self.assertRaisesRegex(ValueError,"ATIF v2.*not supported"):
+                    list(trajectories(p,"atif"))
+            p=Path(d)/"run.json";p.write_text(json.dumps({"schema_version":"ATIF-v2.0","steps":[]}))
+            with self.assertRaisesRegex(ValueError,"ATIF v2.*not supported"):
+                list(trajectories(p,"atif"))
+
 if __name__=="__main__": unittest.main()

@@ -66,6 +66,8 @@ def trajectories(path,fmt):
     if fmt=="claude-history":
         yield from claude_history(path);return
     if fmt=="atif":
+        if Path(path).name.endswith((".atif.jsonl",".atif-e.jsonl",".atif.jsonl.gz",".atif-e.jsonl.gz")):
+            raise ValueError("ATIF v2 is not supported; provide an ATIF v1 snapshot")
         from .core import validate_trajectory_shape
         obj=json.loads(path.read_text(encoding="utf-8"))
         validate_trajectory_shape(obj)

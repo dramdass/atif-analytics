@@ -40,4 +40,27 @@ p.privacy.partition_support='input-count'; A.equal(V.projectDetailsSupported(p),
 A.equal(await V.verifyProjectDigest(p,s),false);})().catch(e=>{console.error(e);process.exitCode=1});"""
             subprocess.run(["node","-e",js],input=bundle,text=True,check=True)
 
+    @unittest.skipUnless(__import__("importlib").util.find_spec("atif_evals"),"requires pinned atif-evals")
+    def test_harbor_dual_write_counts_one_physical_trial_and_outcome(self):
+        from atif_analytics.adapters import trajectories
+        from atif_analytics.core import summarize_trajectory
+        from contextlib import redirect_stderr
+        import io
+        with tempfile.TemporaryDirectory() as d:
+            trial=Path(d)/"job"/"task__one";agent=trial/"agent";agent.mkdir(parents=True)
+            (trial/"result.json").write_text(json.dumps({"trial_name":"task__one","task_name":"task","verifier_result":{"rewards":{"reward":1.0}}}))
+            v1=agent/"trajectory.json"
+            v1.write_text(json.dumps({"schema_version":"ATIF-v1.8","trajectory_id":"task__one","agent":{"name":"synthetic","version":"1"},"steps":[{"step_id":1,"source":"user","message":"Check fixture."}]}))
+            (agent/"trajectory.atif.jsonl").write_text('{"type":"meta","meta":{"schema_version":"ATIF-v2.0"}}\n')
+            (agent/"trajectory.atif-e.jsonl").write_text('{"type":"event"}\n')
+            got=list(trajectories(Path(d),"harbor-job"))
+            self.assertEqual(len(got),1)
+            self.assertEqual(got[0]["extra"]["harbor"]["reward"],1.0)
+            self.assertEqual(summarize_trajectory(got[0],"ATIF")["inputs"],1)
+            v1.unlink()
+            err=io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(list(trajectories(Path(d),"harbor-job")),[])
+            self.assertIn("ATIF v2-only",err.getvalue())
+
 if __name__=="__main__":unittest.main()

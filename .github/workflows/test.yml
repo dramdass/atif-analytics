@@ -54,4 +54,5 @@ jobs:
           mkdir -p "$RUNNER_TEMP/atif-empty-home"
           sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/evals-upstream/.venv/bin/python" -m atif_analytics diagnose examples/diagnose > /tmp/diagnose.json
           diff -u examples/diagnose-expected.json /tmp/diagnose.json
+      - run: uv build --build-constraints build-constraints.txt
       - run: git -C evals-upstream diff --exit-code -- uv.lock

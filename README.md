@@ -33,13 +33,17 @@ python -m atif_analytics analyze ./atif --harness ATIF
 python -m unittest discover -s tests -v
 ```
 
-For harness adapters, use Python 3.12 or later and install ATIF-evals v0.1.3
-with its pinned Harbor dependency. The in-memory interface removes intermediate converted files.
-ATIF-evals v0.1.3 supplies shared normalized intervention windows. Use the pinned v0.1.3 release for shared action semantics and review workflows.
+For harness adapters, use the tested ATIF-evals v0.1.7 release and its locked dependencies.
+The in-memory interface avoids persistent intermediate converted files.
+Direct ATIF supports v1.0–1.8 only; v2-only event streams and snapshots are not
+supported. A dual-write Harbor trial uses its v1 snapshot once.
+
+From this repository, install the pinned sibling environment:
 
 ```sh
-uv run --no-project --isolated --python 3.12 --with 'atif-evals @ git+https://github.com/dramdass/atif-evals@v0.1.3' \
-  python -m atif_analytics refresh --config ~/.config/atif-analytics/config.json
+git clone --branch v0.1.7 https://github.com/dramdass/atif-evals.git ../atif-evals-v0.1.7
+uv --directory ../atif-evals-v0.1.7 sync --locked --python 3.13.13
+../atif-evals-v0.1.7/.venv/bin/python -m atif_analytics refresh --config ~/.config/atif-analytics/config.json
 ```
 
 Copy [the example config](examples/config.example.json) outside the repository
@@ -162,8 +166,7 @@ counts are not directly comparable to that population or its intervention labels
 Run the synthetic, checked-in fixture from the repository root (Python 3.12+):
 
 ```sh
-uv run --no-project --isolated --python 3.12 --with 'atif-evals @ git+https://github.com/dramdass/atif-evals@v0.1.3' \
-  python -m atif_analytics diagnose examples/diagnose
+../atif-evals-v0.1.7/.venv/bin/python -m atif_analytics diagnose examples/diagnose
 ```
 
 The exact expected output is [here](examples/diagnose-expected.json). In six
@@ -208,7 +211,7 @@ before running `diagnose /private/atif`.
 **Your own mixed-harness traces in one report:** keep a private directory outside any Git
 checkout, with one normalized ATIF folder per source. For vendor logs use
 ATIF-evals' `convert` (see [supported adapters](https://github.com/dramdass/atif-evals#audit-your-own-runs)).
-For example, in an environment with ATIF-evals v0.1.3 installed:
+For example, in an environment with ATIF-evals v0.1.7 installed:
 
 ```sh
 umask 077
@@ -245,7 +248,7 @@ the recorded boundary.
 
 ## Review and calibrate
 
-The ATIF-evals v0.1.3 integration scores independent topic labels,
+The ATIF-evals v0.1.7 integration scores independent topic labels,
 separate from outcome benchmarks. The analytics export works independently;
 the review and scoring commands require the updated ATIF-evals checkout.
 

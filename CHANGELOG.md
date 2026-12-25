@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4
+
+- Reject ATIF v2-only snapshots and event streams explicitly; v1 remains the supported input format.
+- Verify dual-write Harbor trials normalize exactly once with their external verifier outcome.
+- Pin compatibility CI to exact locked Evals v0.1.7 and Visuals v0.1.5 sources, Python, uv, Node, and action revisions.
+
 ## 0.3.3
 
 - Add local diagnostic report and optional bounded private review queue using ATIF-evals response windows.
