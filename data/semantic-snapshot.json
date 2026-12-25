@@ -1,9 +1,9 @@
 {
   "schema": "atif-analytics/semantic-v2",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-25T14:45:04Z",
-  "inputs": 14721,
-  "sessions": 338,
+  "generated_at": "2026-12-25T22:17:43Z",
+  "inputs": 14723,
+  "sessions": 339,
   "topics": {
     "inference": 3880,
     "agents": 4064,
@@ -15,31 +15,31 @@
     "personal": 196,
     "mixed": 315,
     "coordination": 55,
-    "unknown": 430
+    "unknown": 432
   },
   "resolution": {
     "direct": 4886,
     "context": 9243,
     "adjudicated": 62,
     "mixed": 100,
-    "unresolved": 430
+    "unresolved": 432
   },
   "intents": {
     "hypothesis": 665,
     "experimental_design": 356,
-    "correction": 2779,
+    "correction": 2780,
     "architecture": 256,
     "implementation": 2218,
     "question": 1053,
     "approval": 1149,
-    "other": 6245
+    "other": 6246
   },
   "followthrough": {
     "tool_activity": 1015,
     "response_only": 379,
     "no_response": 54,
     "history_only": 4800,
-    "message_only": 26,
+    "message_only": 27,
     "verification_activity": 501
   },
   "formal": {
@@ -70,7 +70,7 @@
       "response_only": 188,
       "no_response": 31,
       "history_only": 2138,
-      "message_only": 15,
+      "message_only": 16,
       "verification_activity": 241
     },
     "architecture": {
@@ -113,13 +113,13 @@
     },
     {
       "harness": "Antigravity",
-      "inputs": 112,
-      "sessions": 6
+      "inputs": 114,
+      "sessions": 7
     }
   ],
   "coverage": {
-    "discovered": 190,
-    "processed": 188,
+    "discovered": 191,
+    "processed": 189,
     "failed": 0,
     "skipped": 2,
     "pending": 0
