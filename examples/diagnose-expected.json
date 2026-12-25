@@ -1,5 +1,6 @@
 {
   "schema": "atif-analytics/diagnostic-v1",
+  "classifier": "lexical-review-markers-v1",
   "files": 2,
   "sessions": 2,
   "inputs": 6,
