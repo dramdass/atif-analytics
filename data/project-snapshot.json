@@ -1,12 +1,12 @@
 {
   "schema": "atif-analytics/projects-v2",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-25T01:31:37Z",
-  "inputs": 14717,
-  "sessions": 334,
+  "generated_at": "2026-12-25T02:34:50Z",
+  "inputs": 14719,
+  "sessions": 336,
   "coverage": {
-    "discovered": 186,
-    "processed": 184,
+    "discovered": 188,
+    "processed": 186,
     "failed": 0,
     "skipped": 2,
     "pending": 0
@@ -15,7 +15,7 @@
     "min_sessions": 5,
     "partition_support": "distinct-sessions-v1"
   },
-  "semantic_digest": "371d482f0fcf00c34ccc983409ed73a90f6403ff111be37ca9c54ccc714326de",
+  "semantic_digest": "0f67942610d32c51ce170b83ff332e03d36c4e5b93ac430d85f7614d85caf2c7",
   "projects": [
     {
       "id": "modelplane",
@@ -48,6 +48,6 @@
       "verification_like": null
     }
   ],
-  "unattributed_inputs": 10390,
-  "snapshot_digest": "0f5206000ea7902c0b356a2c69c973441573acf4a92a6239f9b47f192dd3f00e"
+  "unattributed_inputs": 10392,
+  "snapshot_digest": "90c87d499089f3acfe1f57e21726fd66f84f15fac9128c92dc28b9b2e02f0032"
 }
