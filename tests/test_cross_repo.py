@@ -7,6 +7,17 @@ from atif_analytics.semantic_runner import refresh_semantic,read_ready_flow
 from test_semantic_runner import Fake
 
 class CrossRepo(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("ATIF_VISUALS_JS") and __import__("importlib").util.find_spec("atif_evals"),"requires pinned visuals and atif-evals")
+    def test_shared_openai_converter_preserves_human_boundary(self):
+        from atif_analytics.adapters import trajectories
+        from atif_analytics.core import summarize_trajectory
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"openai.jsonl"
+            p.write_text(json.dumps({"id":"example","messages":[{"role":"system","content":"PRIVATE_SYSTEM_SENTINEL"},{"role":"user","content":"Check example"},{"role":"assistant","content":"PRIVATE_AGENT_SENTINEL"}]})+"\n")
+            t=next(trajectories(p,"openai-chat"));r=summarize_trajectory(t,"OpenAI")
+            self.assertEqual(r["inputs"],1)
+            self.assertNotIn("PRIVATE_",json.dumps(r))
+
     @unittest.skipUnless(os.environ.get("ATIF_VISUALS_JS"),"set ATIF_VISUALS_JS to the pinned consumer")
     def test_synthetic_source_to_verified_project_and_flow(self):
         with tempfile.TemporaryDirectory() as d:

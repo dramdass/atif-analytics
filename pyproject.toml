@@ -1,6 +1,6 @@
 [project]
 name = "atif-analytics"
-version = "0.3.1"
+version = "0.3.2"
 description = "Local-first human collaboration analytics over ATIF trajectories"
 requires-python = ">=3.11"
 license = "MIT"
