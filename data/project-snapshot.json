@@ -1,29 +1,30 @@
 {
-  "schema": "atif-analytics/projects-v1",
+  "schema": "atif-analytics/projects-v2",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-24T08:57:47Z",
-  "inputs": 14892,
-  "sessions": 366,
+  "generated_at": "2026-12-25T01:31:37Z",
+  "inputs": 14717,
+  "sessions": 334,
   "coverage": {
-    "discovered": 218,
-    "processed": 216,
+    "discovered": 186,
+    "processed": 184,
     "failed": 0,
     "skipped": 2,
     "pending": 0
   },
   "privacy": {
-    "min_sessions": 5
+    "min_sessions": 5,
+    "partition_support": "distinct-sessions-v1"
   },
-  "semantic_digest": "73df8b8b626dfeeceecdbffe32925247c567bd374ce60c5dac5f4f6b38c695b0",
+  "semantic_digest": "371d482f0fcf00c34ccc983409ed73a90f6403ff111be37ca9c54ccc714326de",
   "projects": [
     {
       "id": "modelplane",
-      "inputs": 4428,
-      "sessions": 93,
-      "direct_inputs": 608,
-      "workspace_inputs": 3820,
-      "interventions": 2049,
-      "observable": 405,
+      "inputs": 4297,
+      "sessions": 83,
+      "direct_inputs": 574,
+      "workspace_inputs": 3723,
+      "interventions": 1965,
+      "observable": 321,
       "verification_like": 102
     },
     {
@@ -37,7 +38,7 @@
       "verification_like": null
     },
     {
-      "id": "project-champagne",
+      "id": "self-hosted-inference",
       "inputs": 5,
       "sessions": 5,
       "direct_inputs": 5,
@@ -47,6 +48,6 @@
       "verification_like": null
     }
   ],
-  "unattributed_inputs": 10434,
-  "snapshot_digest": "b44dddc4ae30937b056f209c7fb469e836ba695d331b0e077f52cb1b34574ee4"
+  "unattributed_inputs": 10390,
+  "snapshot_digest": "0f5206000ea7902c0b356a2c69c973441573acf4a92a6239f9b47f192dd3f00e"
 }

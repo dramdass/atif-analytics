@@ -1,12 +1,12 @@
 {
   "schema": "atif-analytics/flow-v1",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-24T08:57:47Z",
-  "inputs": 14892,
-  "sessions": 366,
+  "generated_at": "2026-12-25T01:31:37Z",
+  "inputs": 14717,
+  "sessions": 334,
   "coverage": {
-    "discovered": 218,
-    "processed": 216,
+    "discovered": 186,
+    "processed": 184,
     "failed": 0,
     "skipped": 2,
     "pending": 0
@@ -15,21 +15,21 @@
     "min_count": 5
   },
   "intent_resolution": {
-    "classified": 8594,
+    "classified": 8472,
     "explicit_other": 5,
-    "abstained": 6293
+    "abstained": 6240
   },
-  "semantic_digest": "73df8b8b626dfeeceecdbffe32925247c567bd374ce60c5dac5f4f6b38c695b0",
+  "semantic_digest": "371d482f0fcf00c34ccc983409ed73a90f6403ff111be37ca9c54ccc714326de",
   "intervention": {
-    "total": 6375,
-    "observable": 1549,
+    "total": 6270,
+    "observable": 1444,
     "paths": [
       {
         "intent": "architecture",
         "capture": "full",
         "action": "response_only",
         "next_move": "suppressed",
-        "count": 9
+        "count": 7
       },
       {
         "intent": "architecture",
@@ -113,7 +113,7 @@
         "capture": "full",
         "action": "response_only",
         "next_move": "suppressed",
-        "count": 247
+        "count": 184
       },
       {
         "intent": "correction",
@@ -204,7 +204,7 @@
         "capture": "full",
         "action": "response_only",
         "next_move": "suppressed",
-        "count": 82
+        "count": 72
       },
       {
         "intent": "experimental_design",
@@ -232,7 +232,7 @@
         "capture": "full",
         "action": "response_only",
         "next_move": "suppressed",
-        "count": 19
+        "count": 17
       },
       {
         "intent": "hypothesis",
@@ -260,14 +260,14 @@
         "capture": "full",
         "action": "no_response",
         "next_move": "suppressed",
-        "count": 18
+        "count": 16
       },
       {
         "intent": "implementation",
         "capture": "full",
         "action": "response_only",
         "next_move": "suppressed",
-        "count": 121
+        "count": 95
       },
       {
         "intent": "implementation",
@@ -363,7 +363,7 @@
     ]
   },
   "trajectories": {
-    "total": 366,
+    "total": 334,
     "max_inputs": 4,
     "paths": [
       {
@@ -372,7 +372,7 @@
           "correction",
           "end_of_capture"
         ],
-        "count": 84
+        "count": 70
       },
       {
         "capture": "full",
@@ -406,15 +406,7 @@
         "moves": [
           "suppressed"
         ],
-        "count": 59
-      },
-      {
-        "capture": "full",
-        "moves": [
-          "unknown",
-          "end_of_capture"
-        ],
-        "count": 8
+        "count": 49
       },
       {
         "capture": "history_only",
@@ -470,5 +462,5 @@
       }
     ]
   },
-  "snapshot_digest": "d0544c8d239141782d51616e250895634ae4b3eb9b6982e7931b896f0baabbef"
+  "snapshot_digest": "e1c083681385362a3f4531911fc9a2ade68922c930d2969a283017799e7a92a3"
 }
