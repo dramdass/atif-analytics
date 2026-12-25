@@ -1,12 +1,12 @@
 {
   "schema": "atif-analytics/flow-v1",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-25T02:34:50Z",
-  "inputs": 14719,
-  "sessions": 336,
+  "generated_at": "2026-12-25T14:45:04Z",
+  "inputs": 14721,
+  "sessions": 338,
   "coverage": {
-    "discovered": 188,
-    "processed": 186,
+    "discovered": 190,
+    "processed": 188,
     "failed": 0,
     "skipped": 2,
     "pending": 0
@@ -15,14 +15,14 @@
     "min_count": 5
   },
   "intent_resolution": {
-    "classified": 8474,
+    "classified": 8476,
     "explicit_other": 5,
     "abstained": 6240
   },
-  "semantic_digest": "0f67942610d32c51ce170b83ff332e03d36c4e5b93ac430d85f7614d85caf2c7",
+  "semantic_digest": "414f0ba009340ee7f0db0c5452a0bf2c487f22d35ba2085ab23425897b511c56",
   "intervention": {
-    "total": 6272,
-    "observable": 1446,
+    "total": 6274,
+    "observable": 1448,
     "paths": [
       {
         "intent": "architecture",
@@ -113,7 +113,7 @@
         "capture": "full",
         "action": "response_only",
         "next_move": "suppressed",
-        "count": 186
+        "count": 188
       },
       {
         "intent": "correction",
@@ -363,7 +363,7 @@
     ]
   },
   "trajectories": {
-    "total": 336,
+    "total": 338,
     "max_inputs": 4,
     "paths": [
       {
@@ -372,7 +372,7 @@
           "correction",
           "end_of_capture"
         ],
-        "count": 72
+        "count": 74
       },
       {
         "capture": "full",
@@ -462,5 +462,5 @@
       }
     ]
   },
-  "snapshot_digest": "f40fb17ab0da4978384975d73bf8a35927a45b72a069f835ba35080c9d5b90ac"
+  "snapshot_digest": "ab9cfedea6e93f9afe95a1bc870c0e10b8a27ddea1a035a5680c2e4f9aab4e9d"
 }
