@@ -126,7 +126,7 @@ project. A session may contribute to more than one public project.
 The collector replays normalized ATIF locally and aligns accepted user inputs
 with cached intent and action windows. It caches closed labels privately,
 invalidating them when the source, configuration or retained record changes.
-The optional `atif-analytics/projects-v1` companion snapshot matches the
+The optional `atif-analytics/projects-v2` companion snapshot matches the
 semantic aggregate by digest, coverage and population. A public project needs
 at least five distinct retained sessions. Rare attribution or outcome bins
 are withheld. Project IDs and counts are the only project-specific fields.
@@ -218,3 +218,14 @@ not rewritten.
 
 Offline regression: `python -m unittest discover -s tests`. The tests use
 synthetic traces and mocked GitHub operations only, never real user logs.
+
+
+The version-2 privacy marker is exactly
+`{"min_sessions": 5, "partition_support": "distinct-sessions-v1"}` (the
+integer floor may be larger). Legacy v1 can be validated with
+`allow_legacy=True` for migration/readback only, but is not accepted for new
+publication. Consumers must hide nested details from v1, whose input-count floor
+did not establish distinct-session support. A v2 marker indicates collector
+policy, not independent proof of private session membership. A migration from
+legacy IDs to public-neutral IDs requires explicit review; source aliases and
+workspace mappings remain private and historical public Git commits remain intact.
