@@ -147,6 +147,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest="command",required=True)
     a=sub.add_parser("analyze",help="Read explicit ATIF files or directories")
     a.add_argument("paths",nargs="+",type=Path);a.add_argument("--harness",choices=HARNESSES,default="ATIF")
+    dg=sub.add_parser("diagnose",help="local observable-response diagnostic report over explicit trace files")
+    dg.add_argument("paths",nargs="+",type=Path);dg.add_argument("--from",dest="fmt",choices=FORMATS,default="atif");dg.add_argument("--private-queue",type=Path);dg.add_argument("--queue-limit",type=int,default=10)
     r=sub.add_parser("refresh",help="Incrementally convert configured sources, aggregate, and optionally publish")
     r.add_argument("--config",required=True);r.add_argument("--limit",type=int,default=250);r.add_argument("--publish",action="store_true")
     rv=sub.add_parser("review-bundle",help="export a bounded, private ATIF topic review sample for atif-evals")
@@ -163,6 +165,14 @@ def main():
             try:records.extend(summarize_trajectory(t,ns.harness) for t in trajectories(f,"atif"))
             except Exception:failed+=1
         print(json.dumps(aggregate(records,{"discovered":len(files),"processed":len(files)-failed,"failed":failed}),indent=2))
+    elif ns.command=="diagnose":
+        from .diagnose import diagnose,write_private_queue
+        try:
+            report,queue=diagnose(ns.paths,ns.queue_limit,ns.fmt)
+            if ns.private_queue is not None:write_private_queue(ns.private_queue,queue)
+        except (ValueError,OSError,ImportError) as exc:
+            p.exit(1,"diagnostic failed: check ATIF inputs, installed atif-evals and queue destination; no report published\n")
+        print(json.dumps(report,indent=2))
     elif ns.command=="refresh":
         s=refresh(ns.config,max(1,ns.limit))
         print(json.dumps({"inputs":s["inputs"],"sessions":s["sessions"],"coverage":s["coverage"]}))

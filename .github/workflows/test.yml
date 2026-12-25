@@ -34,3 +34,6 @@ jobs:
       - run: python -m unittest discover -s tests -v
         env:
           ATIF_VISUALS_JS: ${{ github.workspace }}/visuals-consumer/atif-visuals.js
+
+      - run: python -m atif_analytics diagnose examples/diagnose > /tmp/diagnose.json
+      - run: diff -u examples/diagnose-expected.json /tmp/diagnose.json

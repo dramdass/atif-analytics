@@ -34,3 +34,21 @@ class ReviewBridgeTests(unittest.TestCase):
             self.assertEqual(json.loads((path/"manifest.json").read_text())["schema"],"atif-classification/v1")
 
 if __name__=="__main__":unittest.main()
+
+
+class ReviewExportIntegrityTests(unittest.TestCase):
+    def test_fresh_v2_cache_export_and_source_mutation(self):
+        from unittest.mock import patch
+        from atif_analytics.semantic_runner import refresh_semantic
+        from atif_analytics.review_bridge import export_review
+        from test_semantic_runner import Fake
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);state=p/"state";a=p/"a.json";cfg=p/"config.ini"
+            a.write_text(json.dumps({"schema_version":"ATIF-v1.8","trajectory_id":"example","steps":[{"source":"user","step_id":1,"message":"Build a prototype"}]}))
+            cfg.write_text(json.dumps({"state_dir":str(state),"sources":[{"format":"atif","harness":"ATIF","globs":[str(a)]}],"semantic":{"python":"fixture"}}))
+            with patch("atif_analytics.semantic_runner.EmbedClient",Fake):refresh_semantic(cfg,10)
+            out,n,_=export_review(cfg,state/"review",1,0)
+            self.assertEqual(n,1);self.assertTrue((out/"manifest.json").exists())
+            a.write_text(a.read_text()+" ")
+            with self.assertRaises(ValueError):export_review(cfg,state/"review2",1,0)
+            self.assertFalse((state/"review2").exists())

@@ -1,0 +1,56 @@
+{
+  "schema": "atif-analytics/diagnostic-v1",
+  "files": 2,
+  "sessions": 2,
+  "inputs": 6,
+  "observed_inputs": 3,
+  "capture": {
+    "full": 3,
+    "history_only": 0,
+    "message_only": 3
+  },
+  "actions": {
+    "not_observable": 3,
+    "verification_like": 1,
+    "tool_activity": 0,
+    "response_only": 1,
+    "no_response": 1
+  },
+  "evidence_markers": {
+    "inputs": 4,
+    "observed_inputs": 2,
+    "actions": {
+      "not_observable": 2,
+      "verification_like": 0,
+      "tool_activity": 0,
+      "response_only": 1,
+      "no_response": 1
+    }
+  },
+  "review_slices": [
+    {
+      "id": "evidence_without_verification_marker",
+      "inputs": 2,
+      "sessions": 1,
+      "next_step": "Review whether a requested check was actually performed; inspection is needed before labeling failure."
+    },
+    {
+      "id": "no_recorded_response",
+      "inputs": 1,
+      "sessions": 1,
+      "next_step": "Inspect the capture boundary or agent response handling; absence of a record is not proof of abandonment."
+    },
+    {
+      "id": "correction_after_recorded_response",
+      "inputs": 1,
+      "sessions": 1,
+      "next_step": "Read the preceding response and the next corrective input; do not infer causation."
+    },
+    {
+      "id": "evidence_unobservable",
+      "inputs": 2,
+      "sessions": 1,
+      "next_step": "Obtain full tool traces before claiming evidence follow-through."
+    }
+  ]
+}

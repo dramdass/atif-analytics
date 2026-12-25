@@ -1,0 +1,42 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "trajectory_id": "synthetic-full",
+  "agent": {
+    "name": "demo",
+    "version": "1"
+  },
+  "steps": [
+    {
+      "source": "user",
+      "step_id": 1,
+      "message": "Verify the synthetic calculation"
+    },
+    {
+      "source": "agent",
+      "step_id": 2,
+      "message": "The answer is 42."
+    },
+    {
+      "source": "user",
+      "step_id": 3,
+      "message": "Actually fix the input validation"
+    },
+    {
+      "source": "agent",
+      "step_id": 4,
+      "message": "Checking",
+      "tool_calls": [
+        {
+          "tool_call_id": "t1",
+          "function_name": "pytest",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "source": "user",
+      "step_id": 5,
+      "message": "Measure again"
+    }
+  ]
+}

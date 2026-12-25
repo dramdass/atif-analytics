@@ -67,7 +67,9 @@ def write_bundle(path,rows):
 
 
 def export_review(config_path,output,n=40,diagnostic=20,seed="atif-topic-review-v1"):
-    from .cli import expand_sources,atomic
+    from .cli import expand_sources,atomic,file_fingerprint
+    from .semantic_runner import cache_identity,CACHE_CONTRACT
+    from .semantic import dedup_semantic
     cfg=json.loads(Path(config_path).expanduser().read_text())
     state=Path(cfg["state_dir"]).expanduser().resolve()
     output=Path(output).expanduser().resolve()
@@ -76,15 +78,16 @@ def export_review(config_path,output,n=40,diagnostic=20,seed="atif-topic-review-
     with (state/"semantic.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         cache_path=state/"semantic-cache.json";cache=json.loads(cache_path.read_text())
-        if cache.get("classifier")!=CLASSIFIER:raise ValueError("refresh semantic analytics before sampling")
+        if cache.get("classifier")!=CLASSIFIER or cache.get("contract")!=CACHE_CONTRACT or cache.get("cache_identity")!=cache_identity(cfg["semantic"]):raise ValueError("refresh semantic analytics before sampling")
         sources={(str(p),fmt,h):p for p,fmt,h in expand_sources(cfg)}
+        entries=sorted(cache["entries"].items())
+        selected={r["id"]:r for r in dedup_semantic([r for _,e in entries if e.get("status")=="processed" for r in e["records"]])}
         best={}
-        for key,entry in cache["entries"].items():
+        for key,entry in entries:
             if entry.get("status")!="processed":continue
             src,fmt,h=key.split("\0")
             for rec in entry["records"]:
-                old=best.get(rec["id"]);rank=lambda r:(r["harness"]!="Claude History",r["inputs"])
-                if old is None or rank(rec)>rank(old[1]):best[rec["id"]]=(key,rec)
+                if rec["id"] not in best and selected.get(rec["id"])==rec:best[rec["id"]]=(key,rec)
         records={sid:r for sid,(_,r) in best.items()}
         rep=set(select_turns(records,n,seed))
         diagnostic_sessions=[]
@@ -102,8 +105,7 @@ def export_review(config_path,output,n=40,diagnostic=20,seed="atif-topic-review-
                 src,fmt,h=key.split("\0")
                 file=sources.get((src,fmt,h))
                 if file is None:raise ValueError("selected source is no longer configured")
-                stat=file.stat()
-                if [stat.st_mtime_ns,stat.st_size]!=cache["entries"][key]["fingerprint"]:
+                if file_fingerprint(file)!=cache["entries"][key]["fingerprint"]:
                     raise ValueError("selected source changed; refresh before review export")
                 for obj in trajectories(file,fmt):
                     sid=obj.get("trajectory_id") or obj.get("session_id")
@@ -128,6 +130,7 @@ def export_review(config_path,output,n=40,diagnostic=20,seed="atif-topic-review-
                         if ident in diagnostic_sessions and (ident,ordinal) not in rep and (pred["topic"]=="unknown" or pred["resolution"]=="adjudicated"):
                             rank=hashlib.sha256(f"{seed}-diagnostic\0{ident}\0{ordinal}".encode()).digest()
                             diag.append((rank,review_window(obj,ident,ordinal,pred,"diagnostic")))
+                if file_fingerprint(file)!=cache["entries"][key]["fingerprint"]:raise ValueError("selected source changed during review export")
                 # Persist only closed-label indices, not the extracted windows.
                 atomic(cache_path,cache)
             if seen!=rep:raise ValueError("representative sample incomplete; nothing exported")
