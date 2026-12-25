@@ -1,5 +1,5 @@
 """Aggregate-only CLI, incremental cache, and explicit public JSON publisher."""
-import argparse, base64, fcntl, glob, json, os, subprocess, sys, tempfile
+import argparse, base64, fcntl, glob, hashlib, json, os, subprocess, sys, tempfile
 from pathlib import Path
 from .core import HARNESSES, aggregate, summarize_trajectory, validate_snapshot
 from .adapters import FORMATS, trajectories
@@ -45,6 +45,25 @@ def expand_sources(config):
                 seen.add(key);out.append((p,fmt,h))
     return out
 
+def file_fingerprint(p):
+    """Private source revision, including nested Harbor conversion inputs.
+
+    Root directory mtime does not track edits to existing trial artifacts.
+    Keep the second item as the input-byte bound used by both scanners.
+    """
+    p=Path(p)
+    st=p.stat()
+    if not p.is_dir():
+        return [st.st_mtime_ns,st.st_size,st.st_ctime_ns,st.st_ino]
+    names={"trajectory.json","trajectory.atif.jsonl","trajectory.atif-e.jsonl","result.json","reward.txt"}
+    rows=[];size=0
+    for item in sorted(p.rglob("*")):
+        if item.name not in names or not item.is_file():continue
+        f=item.stat();size+=f.st_size
+        rows.append([item.relative_to(p).as_posix(),f.st_mtime_ns,f.st_size,f.st_ctime_ns,f.st_ino])
+    return [st.st_mtime_ns,size,hashlib.sha256(json.dumps(rows,separators=(",",":")).encode()).hexdigest()]
+
+
 def refresh(config_path,limit):
     cfg=json.loads(Path(config_path).expanduser().read_text())
     state=Path(cfg["state_dir"]).expanduser();state.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -52,16 +71,17 @@ def refresh(config_path,limit):
     with (state/"refresh.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         cache_path=state/"cache.json"; old=json.loads(cache_path.read_text()) if cache_path.exists() else {}
-        if old.get("version")!=1:old={"version":1,"entries":{}}
+        if old.get("version")!=2:old={"version":2,"entries":{}}
         cache=old["entries"]
         work=[];active={}; max_bytes=int(cfg.get("max_file_bytes",150_000_000))
         for p,fmt,h in sources:
-            stat=p.stat();key=str(p)+"\0"+fmt+"\0"+h
-            fp=[stat.st_mtime_ns,stat.st_size]
+            key=str(p)+"\0"+fmt+"\0"+h
+            try:fp=file_fingerprint(p)
+            except OSError:continue
             entry=cache.get(key)
             if entry and entry["fingerprint"]==fp and entry["status"]!="failed":
                 active[key]=entry
-            elif stat.st_size>max_bytes:
+            elif fp[1]>max_bytes:
                 active[key]={"fingerprint":fp,"status":"skipped","records":[]}
             else:work.append((p,fmt,h,key,fp))
         # Recent changes first; capped batches bound CPU load and make backfill resumable.
@@ -72,17 +92,32 @@ def refresh(config_path,limit):
             if fmt=="harbor-job": pass  # explicit only; no directory recursion by default
             try:
                 recs=[r for obj in trajectories(p,fmt) if (r:=summarize_trajectory(obj,h))]
+                if file_fingerprint(p)!=fp:raise ValueError("source changed during scan")
                 active[key]={"fingerprint":fp,"status":"processed","records":recs}
             except Exception:
                 # A converter error may contain raw prompts or paths. Only store its count.
                 active[key]={"fingerprint":fp,"status":"failed","records":[]}
             bytes_used+=fp[1];jobs+=1
+        end_sources=expand_sources(cfg)
+        end_keys=set()
+        for p,fmt,h in end_sources:
+            key=str(p)+"\0"+fmt+"\0"+h;end_keys.add(key)
+            if key not in active:continue
+            try:unchanged=file_fingerprint(p)==active[key]["fingerprint"]
+            except OSError:unchanged=False
+            if not unchanged:active.pop(key)
+        active={k:v for k,v in active.items() if k in end_keys}
+        discovered=len(end_keys)
         status={k:sum(e["status"]==k for e in active.values()) for k in ("processed","failed","skipped")}
         status.update(discovered=discovered,pending=discovered-len(active))
         records=[r for e in active.values() for r in e["records"]]
         snapshot=aggregate(records,status)
-        atomic(cache_path,{"version":1,"entries":active})
-        atomic(state/"public-snapshot.json",snapshot)
+        atomic(cache_path,{"version":2,"entries":active})
+        previous=state/"public-snapshot.json"
+        if not status["pending"] and not status["failed"] and snapshot["inputs"]>0 and (
+            not previous.exists() or snapshot["inputs"]>=json.loads(previous.read_text()).get("inputs",0)):
+            atomic(previous,snapshot)
+        else:atomic(state/"candidate-public-snapshot.json",snapshot)
         return snapshot
 
 def publish(snapshot,repo,user):

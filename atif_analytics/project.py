@@ -70,7 +70,7 @@ def _safe_split(a,b,k):
 
 def aggregate_projects(records,semantic,k=5,allowed_ids=None):
     if type(k)is not int or k<5:raise ValueError("minimum five distinct sessions required")
-    counts=defaultdict(Counter);sessions=defaultdict(set);seen=set();inputs=0
+    counts=defaultdict(Counter);sessions=defaultdict(set);bins=defaultdict(lambda:defaultdict(set));seen=set();inputs=0
     for r in records:
         sid=r["id"]
         if not isinstance(sid,str) or sid in seen:raise ValueError("duplicate record")
@@ -83,6 +83,9 @@ def aggregate_projects(records,semantic,k=5,allowed_ids=None):
             if not ID.fullmatch(slug) or method not in ("direct","workspace") or intent not in MOVES or action not in ACTIONS:
                 raise ValueError("invalid project label")
             c=counts[slug];c["inputs"]+=1;c[method]+=1;sessions[slug].add(sid)
+            bins[slug][method].add(sid)
+            partition="nonintervention" if intent not in INTERVENTION_INTENTS else ("unobserved" if action=="not_observable" else "verified" if action=="verification_like" else "other_observed")
+            bins[slug][partition].add(sid)
             if intent in INTERVENTION_INTENTS:
                 c["interventions"]+=1
                 if action!="not_observable":c["observable"]+=1
@@ -93,10 +96,11 @@ def aggregate_projects(records,semantic,k=5,allowed_ids=None):
         n=c["inputs"];ns=len(sessions[slug])
         if ns<k or (allowed_ids is not None and slug not in allowed_ids):continue
         direct,workspace=_safe_split(c["direct"],c["workspace"],k)
+        if any(0<len(bins[slug][b])<k for b in ("direct","workspace")):direct=workspace=None
         i,o,v=c["interventions"],c["observable"],c["verification_like"]
         # Release all nested counts together only if each distinguishable bin
         # has at least k inputs, or is zero. No complementary rare counts.
-        if any(0<x<k for x in (n-i,i-o,o-v,v)):i=o=v=None
+        if any(0<x<k for x in (n-i,i-o,o-v,v)) or any(0<len(bins[slug][b])<k for b in ("nonintervention","unobserved","other_observed","verified")):i=o=v=None
         public.append({"id":slug,"inputs":n,"sessions":ns,"direct_inputs":direct,"workspace_inputs":workspace,"interventions":i,"observable":o,"verification_like":v})
     public.sort(key=lambda r:(-r["inputs"],r["id"]))
     result={"schema":SCHEMA,"classifier":semantic["classifier"],"generated_at":semantic["generated_at"],"inputs":inputs,"sessions":len(seen),"coverage":semantic["coverage"],"privacy":{"min_sessions":k},"semantic_digest":semantic_digest(semantic),"projects":public,"unattributed_inputs":inputs-sum(r["inputs"] for r in public)}
@@ -139,7 +143,8 @@ def _key(obj,harness):
 
 
 def _fp(path):
-    st=Path(path).stat();return [st.st_mtime_ns,st.st_size]
+    from .cli import file_fingerprint
+    return file_fingerprint(path)
 
 
 def _workspace_contexts(entries,rules):
@@ -258,6 +263,7 @@ def public_project_update_safe(previous,current):
     floor. This reduces temporal differencing risk; it is not a formal
     differential-privacy guarantee.
     """
+    if current["privacy"]["min_sessions"]<previous["privacy"]["min_sessions"]:return False
     k=max(previous["privacy"]["min_sessions"],current["privacy"]["min_sessions"])
     before={r["id"]:r for r in previous["projects"]}
     after={r["id"]:r for r in current["projects"]}
@@ -268,5 +274,6 @@ def public_project_update_safe(previous,current):
         if abs(new["sessions"]-old["sessions"])<k:return False
         for field in ROW_FIELDS-{"id"}:
             a,b=old[field],new[field]
+            if a is None and type(b)is int:return False # new disclosures require review
             if type(a)is int and type(b)is int and a!=b and abs(a-b)<k:return False
     return True

@@ -198,3 +198,23 @@ complete pair. Use launchd, a systemd timer or cron to schedule refreshes.
 
 Test fixtures and example review data are synthetic. Keep private configs,
 transcripts, model embeddings and review windows out of Git.
+
+
+### Aggregate integrity review
+
+The scanner fingerprints the nested converter inputs of Harbor job directories,
+rechecks the source census at the end of each scan, and retains the last good
+lexical snapshot on partial, failed, empty or shrinking scans. A candidate can
+be reviewed locally. Changed fingerprint contracts invalidate old scanner caches.
+Per-project attribution and intervention partitions additionally require at
+least the configured number of **distinct sessions** in every nonempty bin;
+a single long session cannot lift a rare bin above the floor. Null breakdowns
+mean withheld, not zero. New disclosures and lower floors require explicit
+review; repeated-publication checks are conservative heuristics, not differential
+privacy. Once a named-project companion exists, the publisher refuses to advance
+only the semantic/flow pair. An explicit migration of public project IDs requires
+review of the whole companion and matching consumer; existing Git history is
+not rewritten.
+
+Offline regression: `python -m unittest discover -s tests`. The tests use
+synthetic traces and mocked GitHub operations only, never real user logs.
