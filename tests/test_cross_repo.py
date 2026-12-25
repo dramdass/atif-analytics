@@ -1,0 +1,32 @@
+"""Optional offline Python producer -> JavaScript consumer contract regression."""
+import json,os,subprocess,tempfile,unittest
+from pathlib import Path
+from unittest.mock import patch
+from atif_analytics.project import refresh_projects
+from atif_analytics.semantic_runner import refresh_semantic,read_ready_flow
+from test_semantic_runner import Fake
+
+class CrossRepo(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("ATIF_VISUALS_JS"),"set ATIF_VISUALS_JS to the pinned consumer")
+    def test_synthetic_source_to_verified_project_and_flow(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);state=p/"state";cfg=p/"config.ini"
+            for i in range(5):
+                (p/f"{i}.json").write_text(json.dumps({"schema_version":"ATIF-v1.8","trajectory_id":str(i),"steps":[{"source":"user","step_id":1,"message":"Build Example Project prototype"}]}))
+            config={"state_dir":str(state),"sources":[{"format":"atif","harness":"ATIF","globs":[str(p/"*.json")]}],"semantic":{"python":"fixture"},"projects":{"public":{"example-project":{"aliases":["Example Project"]}},"publish_ids":["example-project"]}}
+            cfg.write_text(json.dumps(config))
+            with patch("atif_analytics.semantic_runner.EmbedClient",Fake):s=refresh_semantic(cfg,10)
+            f=read_ready_flow(state,s);proj=refresh_projects(config,s)
+            self.assertEqual(proj["projects"][0]["sessions"],5)
+            self.assertEqual(proj["projects"][0]["direct_inputs"],5)
+            bundle=json.dumps({"s":s,"f":f,"p":proj})
+            self.assertNotIn("Build Example Project prototype",bundle)
+            js="""const V=require(process.env.ATIF_VISUALS_JS); const A=require('node:assert/strict');
+const {s,f,p}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+(async()=>{A.equal(await V.verifySemanticDigest(f,s),true);
+A.equal(await V.verifyProjectDigest(p,s),true); A.equal(V.projectDetailsSupported(p),true);
+p.privacy.partition_support='input-count'; A.equal(V.projectDetailsSupported(p),false);
+A.equal(await V.verifyProjectDigest(p,s),false);})().catch(e=>{console.error(e);process.exitCode=1});"""
+            subprocess.run(["node","-e",js],input=bundle,text=True,check=True)
+
+if __name__=="__main__":unittest.main()

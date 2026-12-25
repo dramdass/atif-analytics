@@ -15,7 +15,9 @@ from collections import Counter, defaultdict
 
 from .flow import INTERVENTION_INTENTS, ACTIONS, MOVES, semantic_digest, snapshot_digest
 
-SCHEMA = "atif-analytics/projects-v1"
+LEGACY_SCHEMA = "atif-analytics/projects-v1"
+SCHEMA = "atif-analytics/projects-v2"
+PARTITION_POLICY = "distinct-sessions-v1"
 PROJECT_CACHE = "project-labels-v1"
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 ROW_FIELDS = {"id","inputs","sessions","direct_inputs","workspace_inputs","interventions","observable","verification_like"}
@@ -103,21 +105,24 @@ def aggregate_projects(records,semantic,k=5,allowed_ids=None):
         if any(0<x<k for x in (n-i,i-o,o-v,v)) or any(0<len(bins[slug][b])<k for b in ("nonintervention","unobserved","other_observed","verified")):i=o=v=None
         public.append({"id":slug,"inputs":n,"sessions":ns,"direct_inputs":direct,"workspace_inputs":workspace,"interventions":i,"observable":o,"verification_like":v})
     public.sort(key=lambda r:(-r["inputs"],r["id"]))
-    result={"schema":SCHEMA,"classifier":semantic["classifier"],"generated_at":semantic["generated_at"],"inputs":inputs,"sessions":len(seen),"coverage":semantic["coverage"],"privacy":{"min_sessions":k},"semantic_digest":semantic_digest(semantic),"projects":public,"unattributed_inputs":inputs-sum(r["inputs"] for r in public)}
+    result={"schema":SCHEMA,"classifier":semantic["classifier"],"generated_at":semantic["generated_at"],"inputs":inputs,"sessions":len(seen),"coverage":semantic["coverage"],"privacy":{"min_sessions":k,"partition_support":PARTITION_POLICY},"semantic_digest":semantic_digest(semantic),"projects":public,"unattributed_inputs":inputs-sum(r["inputs"] for r in public)}
     result["snapshot_digest"]=snapshot_digest(result)
     return validate_project_snapshot(result,semantic)
 
 
-def validate_project_snapshot(s,semantic=None):
+def validate_project_snapshot(s,semantic=None,*,allow_legacy=False):
     def req(ok):
         if not ok:raise ValueError("invalid public project aggregate")
     def count(x):return type(x)is int and x>=0
-    req(isinstance(s,dict) and set(s)==SNAP_FIELDS and s["schema"]==SCHEMA)
+    req(isinstance(s,dict) and set(s)==SNAP_FIELDS and (s["schema"]==SCHEMA or (allow_legacy and s["schema"]==LEGACY_SCHEMA)))
     req(isinstance(s["classifier"],str) and re.fullmatch(r"[a-z0-9._-]{1,100}",s["classifier"]))
     req(isinstance(s["generated_at"],str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",s["generated_at"]))
     req(count(s["inputs"]) and count(s["sessions"]) and s["sessions"]<=s["inputs"] and count(s["unattributed_inputs"]))
     req(isinstance(s["coverage"],dict) and set(s["coverage"])=={"discovered","processed","failed","skipped","pending"} and all(count(v) for v in s["coverage"].values()) and s["coverage"]["discovered"]==sum(s["coverage"][x] for x in ("processed","failed","skipped","pending")) and not s["coverage"]["failed"] and not s["coverage"]["pending"])
-    req(isinstance(s["privacy"],dict) and set(s["privacy"])=={"min_sessions"})
+    req(isinstance(s["privacy"],dict))
+    if s["schema"]==SCHEMA:
+        req(set(s["privacy"])=={"min_sessions","partition_support"} and s["privacy"]["partition_support"]==PARTITION_POLICY)
+    else:req(set(s["privacy"])=={"min_sessions"})
     k=s["privacy"]["min_sessions"];req(type(k)is int and k>=5)
     req(isinstance(s["projects"],list));seen=set()
     for r in s["projects"]:
@@ -271,6 +276,10 @@ def public_project_update_safe(previous,current):
     for slug,old in before.items():
         new=after[slug]
         if old==new:continue
+        # A policy upgrade may withhold formerly disclosed cells without
+        # releasing any new numbers. That is redaction, not a fresh count.
+        if all(new[field]==old[field] or (field not in {"id","inputs","sessions"} and new[field] is None)
+               for field in ROW_FIELDS):continue
         if abs(new["sessions"]-old["sessions"])<k:return False
         for field in ROW_FIELDS-{"id"}:
             a,b=old[field],new[field]

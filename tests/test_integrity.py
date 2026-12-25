@@ -38,6 +38,19 @@ class IntegrityTests(unittest.TestCase):
         self.assertEqual(row["inputs"],18)
         self.assertIsNone(row["direct_inputs"]);self.assertIsNone(row["interventions"])
 
+    def test_versioned_project_policy_no_legacy_publication(self):
+        from atif_analytics.project import validate_project_snapshot
+        from atif_analytics.flow import snapshot_digest
+        semantic={"classifier":"test","generated_at":"2026-01-01T00:00:00Z","inputs":5,"sessions":5,"coverage":{"discovered":5,"processed":5,"failed":0,"skipped":0,"pending":0}}
+        rows=[{"id":str(i),"items":[("example","direct","implementation","verification_like")]} for i in range(5)]
+        p=aggregate_projects(rows,semantic)
+        self.assertEqual(p["schema"],"atif-analytics/projects-v2")
+        self.assertEqual(p["privacy"]["partition_support"],"distinct-sessions-v1")
+        p["schema"]="atif-analytics/projects-v1";p["privacy"].pop("partition_support")
+        p["snapshot_digest"]=snapshot_digest(p)
+        with self.assertRaises(ValueError):validate_project_snapshot(p,semantic)
+        self.assertEqual(validate_project_snapshot(p,semantic,allow_legacy=True),p)
+
     def test_project_disclosure_and_threshold_downgrade_requires_review(self):
         old={"privacy":{"min_sessions":5},"projects":[{"id":"x","inputs":20,"sessions":5,"direct_inputs":None,"workspace_inputs":None,"interventions":None,"observable":None,"verification_like":None}]}
         import copy
