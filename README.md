@@ -155,6 +155,9 @@ response windows, evidence-request wording and candidate review slices using the
 same response-window semantics as ATIF-evals. It distinguishes partial capture
 (where tool follow-through is not observable) from full capture. Counts indicate
 **places to inspect**, not independently established failures or success rates.
+Evidence and corrective wording are deterministic lexical markers; they are
+not the semantic intent classifier used by the collaboration dashboard. Report
+counts are not directly comparable to that population or its intervention labels.
 
 Run the synthetic, checked-in fixture from the repository root (Python 3.12+):
 

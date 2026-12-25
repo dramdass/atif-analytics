@@ -73,7 +73,7 @@ def diagnose(paths,queue_limit=10,fmt="atif"):
             previous=w
     if not inputs:raise ValueError("no eligible recorded human inputs")
     total_evidence=sum(evidence.values())
-    report={"schema":"atif-analytics/diagnostic-v1","files":len(files),"sessions":sessions,"inputs":inputs,
+    report={"schema":"atif-analytics/diagnostic-v1","classifier":"lexical-review-markers-v1","files":len(files),"sessions":sessions,"inputs":inputs,
             "observed_inputs":inputs-counts["not_observable"],"capture":{k:captures[k] for k in ("full","history_only","message_only")},
             "actions":{k:counts[k] for k in ACTIONS},
             "evidence_markers":{"inputs":total_evidence,"observed_inputs":total_evidence-evidence["not_observable"],"actions":{k:evidence[k] for k in ACTIONS}},
