@@ -172,9 +172,11 @@ the partial capture is not counted as missing verification. Two observed
 evidence-marker inputs have no verification-like recorded call, one is followed
 by no response, and the report identifies candidate review slices.
 
-**Selected vendor logs without copying or converting to disk:** use the same
-normalizers as ATIF-evals, one explicit format at a time. No live corpus config
-or cache is accessed or changed. For example, in the pinned environment:
+**Selected vendor logs without persistent converted artifacts:** use the same
+normalizers as ATIF-evals, one explicit format at a time. Some Harbor adapters
+copy the selected source into a private temporary directory for conversion and
+remove it when finished. Set `TMPDIR` to an approved private writable location
+if needed. No live corpus config or cache is accessed or changed. For example, in the pinned environment:
 
 ```sh
 python -m atif_analytics diagnose --from codex-session /path/to/selected-session.jsonl
