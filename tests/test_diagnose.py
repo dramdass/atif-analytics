@@ -50,3 +50,10 @@ class TestDiagnose(unittest.TestCase):
             self.assertEqual(report["actions"]["response_only"],1)
             self.assertNotIn("vendor-private-id",json.dumps(report))
             self.assertEqual(sorted(x.name for x in p.iterdir()),["chat.jsonl"])
+            from atif_evals.convert import convert
+            from atif_evals.atif import load
+            [normalized]=convert(a,"openai-chat",p/"review")
+            t=load(normalized)
+            sample=queue["slices"][0]["samples"][0]
+            self.assertEqual(sample["trajectory_id"],t.trajectory_id)
+            self.assertEqual(sample["step_id"],next(s.step_id for s in t.steps if s.source=="user"))

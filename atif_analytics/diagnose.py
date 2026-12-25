@@ -28,7 +28,7 @@ def diagnose(paths,queue_limit=10,fmt="atif"):
     from atif_evals import atif
     from atif_evals.interaction import iter_windows
     from atif_evals.convert import FORMATS,iter_trajectories
-    if fmt not in FORMATS:raise ValueError("unsupported shared normalizer")
+    if fmt not in FORMATS or fmt=="harbor-job":raise ValueError("normalize Harbor jobs to ATIF first")
     if fmt!="atif" and any(not p.is_file() for p in paths):raise ValueError("vendor inputs must be explicit files")
     files=sorted({q.resolve() for p in paths for q in (p.glob("*.json") if p.is_dir() else [p])})
     if not files:raise ValueError("no explicit ATIF files")
