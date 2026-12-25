@@ -1,12 +1,12 @@
 """Incremental local semantic scan and atomic paired aggregate publication."""
 import base64,fcntl,hashlib,importlib.metadata,importlib.util,json,os,subprocess
 from pathlib import Path
-from .cli import atomic,expand_sources
+from .cli import atomic,expand_sources,file_fingerprint
 from .adapters import trajectories
 from .flow import SCHEMA as FLOW_SCHEMA, aggregate_flow, validate_flow
 from .semantic import CLASSIFIER,EmbedClient,ResidualClient,analyze_run,aggregate_semantic,validate_semantic,dedup_semantic,compile_private_aliases
 
-CACHE_CONTRACT="flow-cache-v1"
+CACHE_CONTRACT="flow-cache-v2"
 
 def cache_identity(options):
     """Private cache fingerprint: config + model/algorithm + shared converter."""
@@ -25,9 +25,6 @@ def cache_identity(options):
            "topic_aliases":options.get("topic_aliases",{}),
            "python":options.get("python"),"residual":options.get("residual",{})}
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest()
-
-def file_fingerprint(p):
-    st=p.stat();return [st.st_mtime_ns,st.st_size]
 
 def complete(snapshot):
     return (snapshot["inputs"]>0 and snapshot["coverage"]["pending"]==0
@@ -167,6 +164,9 @@ def publish_semantic(snapshot,repo,user,flow=None,project=None):
     commit=api(f"repos/{repo}/git/commits/{head}")
     folders={"data/semantic-snapshot.json":snapshot,"data/flow-snapshot.json":flow}
     if project is not None:folders["data/project-snapshot.json"]=project
+    # Existing named-project companions must never silently become stale.
+    if project is None and api(f"repos/{repo}/contents/data/project-snapshot.json?ref={head}",missing=True):
+        return "matching project aggregate required; previous public snapshots retained"
     prev={}
     for name in folders:
         old=api(f"repos/{repo}/contents/{name}?ref={head}",missing=True)
