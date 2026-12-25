@@ -63,6 +63,8 @@ def timestamp(value):
     return None
 
 def validate_trajectory_shape(obj):
+    if isinstance(obj,dict) and str(obj.get("schema_version","")).startswith("ATIF-v2"):
+        raise ValueError("ATIF v2 is not supported; provide an ATIF v1 snapshot")
     if not isinstance(obj,dict) or obj.get("schema_version") not in {f"ATIF-v1.{i}" for i in range(9)} or not isinstance(obj.get("steps"),list):
         raise ValueError("expected a supported ATIF v1 trajectory")
 
