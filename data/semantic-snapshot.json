@@ -1,13 +1,13 @@
 {
   "schema": "atif-analytics/semantic-v2",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-26T01:19:50Z",
-  "inputs": 14756,
+  "generated_at": "2026-12-26T02:20:22Z",
+  "inputs": 14761,
   "sessions": 342,
   "topics": {
-    "inference": 3881,
+    "inference": 3882,
     "agents": 4070,
-    "world": 1832,
+    "world": 1836,
     "cloud": 1424,
     "writing": 1890,
     "product": 497,
@@ -18,29 +18,29 @@
     "unknown": 433
   },
   "resolution": {
-    "direct": 4894,
-    "context": 9267,
+    "direct": 4895,
+    "context": 9271,
     "adjudicated": 62,
     "mixed": 100,
     "unresolved": 433
   },
   "intents": {
     "hypothesis": 666,
-    "experimental_design": 357,
+    "experimental_design": 358,
     "correction": 2788,
     "architecture": 256,
     "implementation": 2219,
     "question": 1055,
     "approval": 1149,
-    "other": 6266
+    "other": 6270
   },
   "followthrough": {
-    "tool_activity": 1017,
+    "tool_activity": 1018,
     "response_only": 379,
     "no_response": 58,
     "history_only": 4800,
     "message_only": 32,
-    "verification_activity": 503
+    "verification_activity": 504
   },
   "formal": {
     "inputs": 30,
@@ -58,12 +58,12 @@
       "verification_activity": 33
     },
     "experimental_design": {
-      "tool_activity": 75,
+      "tool_activity": 76,
       "response_only": 72,
       "no_response": 3,
       "history_only": 203,
       "message_only": 4,
-      "verification_activity": 44
+      "verification_activity": 45
     },
     "correction": {
       "tool_activity": 408,
@@ -103,7 +103,7 @@
     },
     {
       "harness": "Codex",
-      "inputs": 688,
+      "inputs": 689,
       "sessions": 122
     },
     {
@@ -113,7 +113,7 @@
     },
     {
       "harness": "Antigravity",
-      "inputs": 139,
+      "inputs": 143,
       "sessions": 7
     }
   ],
