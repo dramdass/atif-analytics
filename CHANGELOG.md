@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- Introduce joint `k`-anonymous `atif-analytics/semantic-v3` snapshot schema (`privacy: {min_count, min_sessions, cross_artifact: "joint-v1"}`):
+  - Apply iterative 2D complementary suppression on `by_intent` (both turn counts and distinct sessions, including `tool_activity`/`verification_activity`/`other_tool` coupling and `>= 2` suppressed cells per row/column with positive residual) coupled directly to `flow-v1` stratum pooling so cross-artifact subtraction recovers zero sub-`k` cells and `paired_privacy_audit()` reports zero findings on jointly generated triples.
+  - Pool harnesses below `min_count` or `min_sessions` into `{"harness": "Other", ...}` in `sources` with complementary suppression.
+  - Apply `k`-anonymity and complementary residual suppression to `formal.{history_only, model_check_activity}`.
+  - Keep full backwards-compatible validation for legacy `atif-analytics/semantic-v2` snapshots alongside `atif-analytics/semantic-v3`.
+- Add configurable `publish.branch` support (and `atif-analytics publish --branch`) in `cli.py:publish()` and `semantic_runner.py:publish_semantic()`, validated via `encode_github_branch()` and defaulting to the repository's `default_branch` when omitted.
+- Enforce `allow_nan=False` across JSON writes, digests, and GitHub snapshot uploads.
+
 ## 0.3.9
 
 - Eliminate no-op GitHub commit churn when zero-input files increment `coverage.discovered`/`processed` without substantive aggregate changes, bundle `data/public-snapshot.json` into `publish_semantic()`'s single atomic Git tree commit when paired publication is enabled, hold `refresh.lock`/`semantic.lock` across publication, verify repo ownership in `cli.py:publish()`, and add 60s timeouts to all `gh` subprocess calls.

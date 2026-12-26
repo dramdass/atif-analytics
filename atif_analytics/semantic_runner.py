@@ -142,12 +142,13 @@ def refresh_semantic(config_path,limit=250,*,now_ns=None,_locked=False):
         status={k:sum(e["status"]==k for e in active.values()) for k in ("processed","failed","skipped")}
         status.update(discovered=len(end_sources),pending=len(end_sources)-len(active))
         rows=dedup_semantic([r for e in active.values() for r in e["records"]])
-        s=aggregate_semantic(rows,status)
+        flow_k=options.get("flow_min_count",5)
+        s=aggregate_semantic(rows,status,min_count=flow_k,min_sessions=flow_k)
         # Only close-label caches stay on disk. An incomplete scan can be
         # reported to the caller, but the last complete snapshots stay intact.
         atomic(staging,envelope(active))
         if complete(s):
-            flow=aggregate_flow(rows,s,k=options.get("flow_min_count",5))
+            flow=aggregate_flow(rows,s,k=flow_k)
             validate_semantic(s);validate_flow(flow,s)
             previous=state/"semantic-snapshot.json"
             if previous.exists() and read_regular_json(previous).get("inputs",0)>s["inputs"]:
@@ -177,7 +178,7 @@ def read_ready_flow(state,semantic):
     try:return validate_flow(v,semantic)
     except ValueError:return None
 
-def publish_semantic(snapshot,repo,user,flow=None,project=None,public=None):
+def publish_semantic(snapshot,repo,user,flow=None,project=None,public=None,branch=None):
     """Commit all complete matching snapshots atomically to a fixed branch.
 
     Git data API builds one tree/commit with all files, then fast-forwards
@@ -197,6 +198,8 @@ def publish_semantic(snapshot,repo,user,flow=None,project=None,public=None):
         if (public["inputs"],public["sessions"])!=(snapshot["inputs"],snapshot["sessions"]):
             return "lexical and semantic corpus differ; previous public snapshots retained"
     validate_github_target(repo,user)
+    if branch is not None:
+        encode_github_branch(branch)
     token=subprocess.check_output(["gh","auth","token","--user",user],text=True,timeout=GH_TIMEOUT).strip()
     env={**os.environ,"GH_TOKEN":token}
     def api(path,*args,input=None,missing=False):
@@ -208,7 +211,8 @@ def publish_semantic(snapshot,repo,user,flow=None,project=None,public=None):
     if api("user").get("login")!=user:raise ValueError("GitHub identity mismatch")
     remote=api(f"repos/{repo}")
     if remote.get("owner",{}).get("login")!=user:raise ValueError("repo ownership mismatch")
-    encoded_branch=encode_github_branch(remote.get("default_branch"))
+    target_branch=branch if branch is not None else remote.get("default_branch")
+    encoded_branch=encode_github_branch(target_branch)
     ref_path=f"repos/{repo}/git/refs/heads/{encoded_branch}"
     head=api(ref_path)["object"]["sha"]
     if not isinstance(head,str) or not re.fullmatch(r"[A-Za-z0-9._-]+",head) or head.startswith("-") or ".." in head:
@@ -239,7 +243,7 @@ def publish_semantic(snapshot,repo,user,flow=None,project=None,public=None):
         return "aggregate unchanged; public snapshot retained"
     tree=[]
     for name,value in folders.items():
-        content=base64.b64encode((json.dumps(value,indent=2)+"\n").encode()).decode()
+        content=base64.b64encode((json.dumps(value,indent=2,allow_nan=False)+"\n").encode()).decode()
         blob=api(f"repos/{repo}/git/blobs","--method","POST","--input","-",input={"content":content,"encoding":"base64"})
         tree.append({"path":name,"mode":"100644","type":"blob","sha":blob["sha"]})
     new_tree=api(f"repos/{repo}/git/trees","--method","POST","--input","-",input={"base_tree":commit["tree"]["sha"],"tree":tree})

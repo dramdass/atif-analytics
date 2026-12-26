@@ -280,4 +280,106 @@ class IntegrityTests(unittest.TestCase):
             self.assertFalse(has_symlink_under(inside,base))
             self.assertTrue(has_symlink_under(outside,base))
 
+    def test_configurable_publish_branch_targets_data_and_rejects_invalid(self):
+        import io,sys
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+        from atif_analytics.cli import main,publish
+        from atif_analytics.core import aggregate,summarize_trajectory
+        rec=summarize_trajectory({"schema_version":"ATIF-v1.8","trajectory_id":"id1","steps":[{"source":"user","step_id":1,"message":"Build a prototype"}]},"ATIF")
+        snap=aggregate([rec],{"discovered":1,"processed":1})
+        bad_branches=("","../evil","data?force=1","data#frag","data%2f..","/data","-data","data.lock","data//sub")
+        # 1. Invalid explicit branch fails closed BEFORE invoking gh in both publish() and publish_semantic().
+        with patch("atif_analytics.cli.subprocess.check_output",side_effect=AssertionError("must not invoke gh")):
+            for bad in bad_branches:
+                with self.subTest(cli_branch=bad), self.assertRaises(ValueError):
+                    publish(snap,"user/repo","user",branch=bad)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);traces=p/"traces";traces.mkdir();state=p/"state";cfg=p/"config.json"
+            for i in range(5):
+                fixture(traces/f"s{i}.json",f"s{i}")
+            cfg.write_text(json.dumps({
+                "state_dir":str(state),
+                "sources":[{"format":"atif","harness":"ATIF","globs":[str(traces/"*.json")]}],
+                "publish":{"repo":"user/repo","user":"user","branch":"data"},
+                "semantic":{"enabled":True,"python":"fixture","publish_paired":True},
+            }))
+            with patch("atif_analytics.semantic_runner.EmbedClient",Fake):
+                sem=refresh_semantic(cfg,10)
+            flow=read_ready_flow(state,sem)
+            with patch("atif_analytics.semantic_runner.subprocess.check_output",side_effect=AssertionError("must not invoke gh")):
+                for bad in bad_branches:
+                    with self.subTest(sem_branch=bad), self.assertRaises(ValueError):
+                        publish_semantic(sem,"user/repo","user",flow,branch=bad)
+
+            # 2. Explicit publish.branch="data" publishes to heads/data (paired) and ?ref=data + body.branch="data" (lexical).
+            sem_paths=[]
+            blob_seq=[0]
+            def fake_sem_api(cmd,**kwargs):
+                path=cmd[2]
+                method=cmd[cmd.index("--method")+1] if "--method" in cmd else "GET"
+                sem_paths.append((method,path))
+                if path=="user":return SimpleNamespace(returncode=0,stdout=json.dumps({"login":"user"}),stderr="")
+                if path=="repos/user/repo":return SimpleNamespace(returncode=0,stdout=json.dumps({"owner":{"login":"user"},"default_branch":"main"}),stderr="")
+                if path=="repos/user/repo/git/refs/heads/data" and method=="GET":return SimpleNamespace(returncode=0,stdout=json.dumps({"object":{"sha":"datahead"}}),stderr="")
+                if path=="repos/user/repo/git/commits/datahead":return SimpleNamespace(returncode=0,stdout=json.dumps({"tree":{"sha":"datatree"}}),stderr="")
+                if path.startswith("repos/user/repo/contents/"):return SimpleNamespace(returncode=1,stdout="",stderr="HTTP 404")
+                if path=="repos/user/repo/git/blobs":
+                    blob_seq[0]+=1
+                    return SimpleNamespace(returncode=0,stdout=json.dumps({"sha":f"b{blob_seq[0]}"}),stderr="")
+                if path=="repos/user/repo/git/trees":return SimpleNamespace(returncode=0,stdout=json.dumps({"sha":"newtree"}),stderr="")
+                if path=="repos/user/repo/git/commits":return SimpleNamespace(returncode=0,stdout=json.dumps({"sha":"newcommit"}),stderr="")
+                if path=="repos/user/repo/git/refs/heads/data" and method=="PATCH":return SimpleNamespace(returncode=0,stdout=json.dumps({"object":{"sha":"newcommit"}}),stderr="")
+                raise AssertionError(f"unexpected gh call: {method} {path}")
+            buf=io.StringIO()
+            with patch.object(sys,"argv",["atif-analytics","refresh","--config",str(cfg),"--limit","10","--publish"]), \
+                 patch("atif_analytics.semantic_runner.EmbedClient",Fake), \
+                 patch("atif_analytics.semantic_runner.subprocess.check_output",return_value="tok\n"), \
+                 patch("atif_analytics.semantic_runner.subprocess.run",side_effect=fake_sem_api), \
+                 redirect_stdout(buf):
+                main()
+            self.assertIn("published paired semantic and flow aggregates",buf.getvalue())
+            self.assertIn(("GET","repos/user/repo/git/refs/heads/data"),sem_paths)
+            self.assertIn(("PATCH","repos/user/repo/git/refs/heads/data"),sem_paths)
+            self.assertFalse(any("heads/main" in path for _,path in sem_paths))
+
+            # 3. Direct cli.publish() with branch="data" and slash branch="data/public".
+            for br,enc in (("data","data"),("data/public","data%2Fpublic")):
+                cli_calls=[]
+                def fake_cli_api(cmd,**kwargs):
+                    path=cmd[2]
+                    method=cmd[cmd.index("--method")+1] if "--method" in cmd else "GET"
+                    body=json.loads(kwargs["input"]) if kwargs.get("input") else None
+                    cli_calls.append((method,path,body))
+                    if path=="user":return SimpleNamespace(returncode=0,stdout=json.dumps({"login":"user"}),stderr="")
+                    if path=="repos/user/repo":return SimpleNamespace(returncode=0,stdout=json.dumps({"owner":{"login":"user"},"default_branch":"main"}),stderr="")
+                    if method=="GET" and path==f"repos/user/repo/contents/data/public-snapshot.json?ref={enc}":
+                        return SimpleNamespace(returncode=1,stdout="",stderr="HTTP 404")
+                    if method=="PUT" and path=="repos/user/repo/contents/data/public-snapshot.json":
+                        return SimpleNamespace(returncode=0,stdout=json.dumps({"commit":{"sha":"c1"}}),stderr="")
+                    raise AssertionError(f"unexpected cli gh call: {method} {path}")
+                with patch("atif_analytics.cli.subprocess.check_output",return_value="tok"), \
+                     patch("atif_analytics.cli.subprocess.run",side_effect=fake_cli_api):
+                    self.assertEqual(publish(snap,"user/repo","user",branch=br),"published aggregate snapshot")
+                puts=[b for m,_,b in cli_calls if m=="PUT"]
+                self.assertEqual(len(puts),1)
+                self.assertEqual(puts[0]["branch"],br)
+
+            # 4. Non-paired `refresh --publish` forwards publish.branch="data" to cli.publish().
+            cfg_lex=p/"config-lex.json"
+            cfg_lex.write_text(json.dumps({
+                "state_dir":str(p/"state-lex"),
+                "sources":[{"format":"atif","harness":"ATIF","globs":[str(traces/"*.json")]}],
+                "publish":{"repo":"user/repo","user":"user","branch":"data"},
+            }))
+            seen_br=[]
+            def spy_pub(s,r,u,branch=None):
+                seen_br.append(branch)
+                return "published aggregate snapshot"
+            with patch.object(sys,"argv",["atif-analytics","refresh","--config",str(cfg_lex),"--limit","10","--publish"]), \
+                 patch("atif_analytics.cli.publish",side_effect=spy_pub), \
+                 redirect_stdout(io.StringIO()):
+                main()
+            self.assertEqual(seen_br,["data"])
+
 if __name__=="__main__":unittest.main()

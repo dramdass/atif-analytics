@@ -229,16 +229,26 @@ class TestFlows(unittest.TestCase):
         audit_clean=paired_privacy_audit(sem_clean,f_clean,proj_clean)
         self.assertTrue(audit_clean["ok"],audit_clean)
         self.assertEqual(audit_clean["findings"],[])
-        # Dataset with a small semantic.by_intent cell (2 < 5): audit flags both the exact
-        # semantic.by_intent small cell and the flow/semantic stratum residual.
+        # Dataset with a small cell (2 < 5): semantic-v3 jointly suppresses the small cell
+        # and complementary strata alongside flow-v1, so paired_privacy_audit reports 0 findings!
         rows_coupled=list(rows)+[run(f"tiny{i}",[user("Fix the version"),agent("reply")]) for i in range(2)]
         f_coupled,sem_coupled=snapshot(rows_coupled,5)
+        self.assertEqual(sem_coupled["schema"],"atif-analytics/semantic-v3")
+        self.assertIsNone(sem_coupled["by_intent"]["correction"]["response_only"])
         audit_coupled=paired_privacy_audit(sem_coupled,f_coupled)
-        self.assertFalse(audit_coupled["ok"])
-        kinds={x["kind"] for x in audit_coupled["findings"]}
-        self.assertIn("semantic_by_intent_small_cell",kinds)
-        self.assertIn("flow_semantic_stratum_residual",kinds)
-        # Live data snapshots validate cleanly and audit reports zero project residual issues.
+        self.assertTrue(audit_coupled["ok"],audit_coupled)
+        self.assertEqual(audit_coupled["findings"],[])
+        # Tampering flow to disclose a stratum suppressed in semantic-v3 is rejected by validate_flow.
+        tampered_flow=copy.deepcopy(f_coupled)
+        tampered_flow["intervention"]["paths"]=[
+            {"intent":"implementation","capture":"full","action":"verification_like","next_move":"none","count":10},
+            {"intent":"suppressed","capture":"suppressed","action":"suppressed","next_move":"suppressed","count":2},
+        ]
+        tampered_flow["snapshot_digest"]=snapshot_digest(tampered_flow)
+        with self.assertRaises(ValueError):
+            validate_flow(tampered_flow,sem_coupled)
+        # Live checked-in legacy semantic-v2 snapshots validate cleanly, report zero project
+        # residual issues, and still flag legacy semantic-v2 by_intent small cells.
         root=Path(__file__).resolve().parents[1]
         live_sem=json.loads((root/"data/semantic-snapshot.json").read_text())
         live_flow=json.loads((root/"data/flow-snapshot.json").read_text())
@@ -246,5 +256,90 @@ class TestFlows(unittest.TestCase):
         live_audit=paired_privacy_audit(live_sem,live_flow,live_proj)
         self.assertFalse(any(x["kind"].startswith("project_") for x in live_audit["findings"]))
         self.assertTrue(any(x["kind"]=="semantic_by_intent_small_cell" for x in live_audit["findings"]))
+        self.assertTrue(any(x["kind"]=="flow_semantic_stratum_residual" for x in live_audit["findings"]))
+
+    def test_semantic_v3_joint_suppression_live_corpus_shape_zero_audit_findings(self):
+        from collections import Counter
+        from atif_analytics.flow import paired_privacy_audit
+        from atif_analytics.project import aggregate_projects,validate_project_snapshot
+        from atif_analytics.semantic import FOLLOW,validate_semantic
+        # Replicate live corpus shape: 14,887 inputs, 381 sessions, Pi: 1,
+        # formal.model_check_activity: 2, by_intent sub-k cells (4, 1, 3, 1), and projects-v2.
+        full_sessions=[{"harness":"Claude","capture":"full","turns":[],"fi":0,"fmc":0} for _ in range(45)]
+        full_sessions+=[{"harness":"Codex","capture":"full","turns":[],"fi":0,"fmc":0} for _ in range(159)]
+        full_sessions.append({"harness":"Pi","capture":"full","turns":[("question","response_only")],"fi":0,"fmc":0})
+        hist_sessions=[{"harness":"Claude History","capture":"history_only","turns":[],"fi":0,"fmc":0} for _ in range(167)]
+        msg_sessions=[{"harness":"Antigravity","capture":"message_only","turns":[],"fi":0,"fmc":0} for _ in range(9)]
+        def spread(pool,n,item,max_sess=None):
+            k=len(pool) if max_sess is None else min(len(pool),max_sess)
+            for i in range(n):pool[i%k]["turns"].append(item)
+        claude_full=full_sessions[:45]
+        for n,item in (
+            (33,("hypothesis","verification_like")),(36,("hypothesis","tool_activity")),(17,("hypothesis","response_only")),(4,("hypothesis","no_response")),
+            (47,("experimental_design","verification_like")),(31,("experimental_design","tool_activity")),(74,("experimental_design","response_only")),(3,("experimental_design","no_response")),
+            (243,("correction","verification_like")),(166,("correction","tool_activity")),(216,("correction","response_only")),(40,("correction","no_response")),
+            (16,("architecture","verification_like")),(14,("architecture","tool_activity")),(7,("architecture","response_only")),
+            (169,("implementation","verification_like")),(267,("implementation","tool_activity")),(95,("implementation","response_only")),(16,("implementation","no_response")),
+        ):spread(claude_full,n,item)
+        for n,intent in ((575,"hypothesis"),(203,"experimental_design"),(2138,"correction"),(219,"architecture"),(1665,"implementation")):
+            spread(hist_sessions,n,(intent,"not_observable"))
+        for n,intent,ms in ((1,"hypothesis",1),(6,"experimental_design",3),(36,"correction",9),(1,"architecture",1),(11,"implementation",4)):
+            spread(msg_sessions,n,(intent,"not_observable"),max_sess=ms)
+        rem_nonint=[("question",None)]*1054+[("approval",None)]*1149+[("other",None)]*5+[("unknown",None)]*6329
+        all_sess=full_sessions+hist_sessions+msg_sessions
+        for h,target in (("Claude",1790),("Codex",731),("Claude History",12138),("Antigravity",227)):
+            group=[s for s in all_sess if s["harness"]==h]
+            need=target-sum(len(s["turns"]) for s in group)
+            for i in range(need):
+                m,_=rem_nonint.pop()
+                a="response_only" if group[i%len(group)]["capture"]=="full" else "not_observable"
+                group[i%len(group)]["turns"].append((m,a))
+        for i in range(5):hist_sessions[i]["fi"]=4
+        for i in range(5):
+            claude_full[i]["fi"]=2
+            if i<2:claude_full[i]["fmc"]=1
+        records=[]
+        for idx,s in enumerate(all_sess):
+            cap=s["capture"];turns=s["turns"]
+            moves=[m for m,_ in turns];actions=[a for _,a in turns]
+            intents=Counter("other" if m=="unknown" else m for m in moves)
+            follow=Counter({k:0 for k in FOLLOW})
+            by_intent={k:{q:0 for q in FOLLOW} for k in INTERVENTIONS}
+            for m,a in turns:
+                if m not in INTERVENTIONS:continue
+                ver=a=="verification_like"
+                o=cap if a=="not_observable" else ("tool_activity" if ver else a)
+                follow[o]+=1;by_intent[m][o]+=1
+                if ver:follow["verification_activity"]+=1;by_intent[m]["verification_activity"]+=1
+            records.append({
+                "id":f"live_{idx:04d}","harness":s["harness"],"inputs":len(turns),
+                "turn_index":[{"topic":"agents","resolution":"direct","intent":m} for m in moves],
+                "topics":{"agents":len(turns)},"resolution":{"direct":len(turns)},
+                "intents":dict(intents),"followthrough":dict(follow),
+                "formal":{"inputs":s["fi"],"sessions":1 if s["fi"] else 0,"history_only":s["fi"] if cap=="history_only" else 0,"model_check_activity":s["fmc"]},
+                "by_intent":by_intent,"capture":cap,"flow":record_paths(cap,moves,actions),
+            })
+        cov={"discovered":327,"processed":325,"failed":0,"skipped":2,"pending":0}
+        sem=aggregate_semantic(records,cov)
+        validate_semantic(sem)
+        flow=aggregate_flow(records,sem,k=5)
+        validate_flow(flow,sem)
+        proj_rows=[{"id":r["id"],"items":[("modelplane" if idx<83 else None,"direct" if idx<83 else None,m,a) for m,a in all_sess[idx]["turns"]]} for idx,r in enumerate(records)]
+        proj=aggregate_projects(proj_rows,sem,5)
+        validate_project_snapshot(proj,sem)
+        self.assertEqual((sem["inputs"],sem["sessions"]),(14887,381))
+        self.assertEqual(sem["schema"],"atif-analytics/semantic-v3")
+        self.assertEqual(sem["privacy"],{"min_count":5,"min_sessions":5,"cross_artifact":"joint-v1"})
+        src_map={r["harness"]:(r["inputs"],r["sessions"]) for r in sem["sources"]}
+        self.assertNotIn("Pi",src_map)
+        self.assertEqual(src_map["Other"],(228,10))
+        self.assertIsNone(sem["formal"]["model_check_activity"])
+        self.assertEqual(sem["formal"]["history_only"],20)
+        for row in sem["by_intent"].values():
+            for val in row.values():
+                self.assertTrue(val is None or val==0 or val>=5)
+        audit=paired_privacy_audit(sem,flow,proj)
+        self.assertTrue(audit["ok"],audit)
+        self.assertEqual(audit["findings"],[])
 
 if __name__=="__main__":unittest.main()
