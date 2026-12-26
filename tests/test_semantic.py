@@ -77,6 +77,16 @@ class TestSemantic(unittest.TestCase):
         self.assertEqual(s["followthrough"]["message_only"],2)
         self.assertEqual(s["followthrough"]["tool_activity"],0)
 
+    def test_malformed_falsey_partial_capture_not_observed(self):
+        for flag in (None,0,"",[],{}):
+            with self.subTest(flag=flag):
+                obj=run("malformed-partial")
+                obj["extra"]={"partial_capture":flag}
+                r=analyze_run(obj,"Claude",FakeEmbed())
+                self.assertEqual(r["followthrough"]["tool_activity"],0)
+                self.assertEqual(r["followthrough"]["verification_activity"],0)
+                self.assertEqual(r["followthrough"]["message_only"],2)
+
     def test_formal_method_not_generic_testing(self):
         obj=run("formal")
         obj["steps"][0]["message"]="Check the TLA+ model with TLC"

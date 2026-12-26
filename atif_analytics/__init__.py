@@ -1,2 +1,2 @@
 """Local-first aggregate analytics for the Agent Trajectory Interchange Format."""
-__version__ = "0.3.5"
+__version__ = "0.3.6"

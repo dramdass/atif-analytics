@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.6
+
+- Use the hardened Evals v0.1.9 receipt join; reject lossy JSON numeric variants and no-follow file handling in the shared bridge.
+- Treat malformed falsey partial-capture flags as unobservable, including standalone semantic analytics. No collector or snapshot migration.
+
 ## 0.3.5
 
 - Add a local receipt diagnostic delegated to ATIF-evals v0.1.8. It returns only matched outcome counts and keeps decision-only captures ineligible as full trajectories.

@@ -270,7 +270,7 @@ def analyze_run(obj,harness,embed,residual=None,detail_sink=None,private_aliases
     intents=["other" if m=="unknown" else m for m in moves]
     capture=(obj.get("extra") or {}).get("capture_kind")
     history=harness=="Claude History" or capture=="human-input-history"
-    partial=harness=="Antigravity" or capture in ("message-projection","decision-candidate-only","v2-review-projection","classification-review-window") or bool((obj.get("extra") or {}).get("partial_capture"))
+    partial=harness=="Antigravity" or capture in ("message-projection","decision-candidate-only","v2-review-projection","classification-review-window") or (obj.get("extra") or {}).get("partial_capture",False) is not False
     capture_kind="history_only" if history else "message_only" if partial else "full"
     windows=list(interaction_windows(obj,capture_kind,[i for i,_ in indexed]))
     from .flow import record_paths
