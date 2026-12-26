@@ -1,7 +1,7 @@
 {
   "schema": "atif-analytics/semantic-v2",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-26T13:12:43Z",
+  "generated_at": "2026-12-26T13:43:07Z",
   "inputs": 14846,
   "sessions": 349,
   "topics": {
@@ -118,8 +118,8 @@
     }
   ],
   "coverage": {
-    "discovered": 261,
-    "processed": 259,
+    "discovered": 265,
+    "processed": 263,
     "failed": 0,
     "skipped": 2,
     "pending": 0
