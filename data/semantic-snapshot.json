@@ -1,46 +1,46 @@
 {
   "schema": "atif-analytics/semantic-v2",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-26T02:20:22Z",
-  "inputs": 14761,
-  "sessions": 342,
+  "generated_at": "2026-12-26T07:54:16Z",
+  "inputs": 14835,
+  "sessions": 349,
   "topics": {
-    "inference": 3882,
-    "agents": 4070,
-    "world": 1836,
+    "inference": 3891,
+    "agents": 4077,
+    "world": 1883,
     "cloud": 1424,
-    "writing": 1890,
+    "writing": 1892,
     "product": 497,
     "career": 163,
     "personal": 196,
     "mixed": 315,
     "coordination": 55,
-    "unknown": 433
+    "unknown": 442
   },
   "resolution": {
-    "direct": 4895,
-    "context": 9271,
-    "adjudicated": 62,
+    "direct": 4907,
+    "context": 9323,
+    "adjudicated": 63,
     "mixed": 100,
-    "unresolved": 433
+    "unresolved": 442
   },
   "intents": {
     "hypothesis": 666,
-    "experimental_design": 358,
-    "correction": 2788,
-    "architecture": 256,
-    "implementation": 2219,
+    "experimental_design": 361,
+    "correction": 2806,
+    "architecture": 257,
+    "implementation": 2222,
     "question": 1055,
     "approval": 1149,
-    "other": 6270
+    "other": 6319
   },
   "followthrough": {
-    "tool_activity": 1018,
-    "response_only": 379,
+    "tool_activity": 1022,
+    "response_only": 382,
     "no_response": 58,
     "history_only": 4800,
-    "message_only": 32,
-    "verification_activity": 504
+    "message_only": 50,
+    "verification_activity": 508
   },
   "formal": {
     "inputs": 30,
@@ -58,35 +58,35 @@
       "verification_activity": 33
     },
     "experimental_design": {
-      "tool_activity": 76,
-      "response_only": 72,
+      "tool_activity": 78,
+      "response_only": 73,
       "no_response": 3,
       "history_only": 203,
       "message_only": 4,
-      "verification_activity": 45
+      "verification_activity": 47
     },
     "correction": {
-      "tool_activity": 408,
-      "response_only": 188,
+      "tool_activity": 409,
+      "response_only": 190,
       "no_response": 35,
       "history_only": 2138,
-      "message_only": 19,
-      "verification_activity": 242
+      "message_only": 34,
+      "verification_activity": 243
     },
     "architecture": {
-      "tool_activity": 29,
+      "tool_activity": 30,
       "response_only": 7,
       "no_response": 0,
       "history_only": 219,
       "message_only": 1,
-      "verification_activity": 15
+      "verification_activity": 16
     },
     "implementation": {
       "tool_activity": 436,
       "response_only": 95,
       "no_response": 16,
       "history_only": 1665,
-      "message_only": 7,
+      "message_only": 10,
       "verification_activity": 169
     }
   },
@@ -103,8 +103,8 @@
     },
     {
       "harness": "Codex",
-      "inputs": 689,
-      "sessions": 122
+      "inputs": 699,
+      "sessions": 127
     },
     {
       "harness": "Pi",
@@ -113,13 +113,13 @@
     },
     {
       "harness": "Antigravity",
-      "inputs": 143,
-      "sessions": 7
+      "inputs": 207,
+      "sessions": 9
     }
   ],
   "coverage": {
-    "discovered": 195,
-    "processed": 193,
+    "discovered": 221,
+    "processed": 219,
     "failed": 0,
     "skipped": 2,
     "pending": 0
