@@ -149,6 +149,8 @@ def main():
     a.add_argument("paths",nargs="+",type=Path);a.add_argument("--harness",choices=HARNESSES,default="ATIF")
     dg=sub.add_parser("diagnose",help="local observable-response diagnostic report over explicit trace files")
     dg.add_argument("paths",nargs="+",type=Path);dg.add_argument("--from",dest="fmt",choices=[f for f in FORMATS if f!="harbor-job"],default="atif");dg.add_argument("--private-queue",type=Path);dg.add_argument("--queue-limit",type=int,default=10)
+    dr=sub.add_parser("diagnose-receipts",help="local aggregate of independently matched partial decision outcomes")
+    dr.add_argument("traces",type=Path);dr.add_argument("--receipts",type=Path,required=True);dr.add_argument("--receipt-sha256",required=True,help="digest obtained from the independent verifier")
     r=sub.add_parser("refresh",help="Incrementally convert configured sources, aggregate, and optionally publish")
     r.add_argument("--config",required=True);r.add_argument("--limit",type=int,default=250);r.add_argument("--publish",action="store_true")
     rv=sub.add_parser("review-bundle",help="export a bounded, private ATIF topic review sample for atif-evals")
@@ -172,6 +174,13 @@ def main():
             if ns.private_queue is not None:write_private_queue(ns.private_queue,queue)
         except (ValueError,OSError,ImportError) as exc:
             p.exit(1,"diagnostic failed: check ATIF inputs, installed atif-evals and queue destination; no report published\n")
+        print(json.dumps(report,indent=2))
+    elif ns.command=="diagnose-receipts":
+        try:
+            from atif_evals.receipts import join
+            report=join(ns.traces,ns.receipts,ns.receipt_sha256)
+        except (ValueError,OSError,ImportError):
+            p.exit(1,"receipt diagnostic failed: check independent digest, inputs and atif-evals version; no report published\n")
         print(json.dumps(report,indent=2))
     elif ns.command=="refresh":
         s=refresh(ns.config,max(1,ns.limit))
