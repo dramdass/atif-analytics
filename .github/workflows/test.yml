@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: dramdass/atif-visuals
-          ref: 015a28e54e675f59fdded398e22ed29ebfbc764a # v0.1.8
+          ref: 4eb3eca85f8984046018261cf6fb9191c9d36d06 # v0.1.9
           path: visuals-consumer
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
