@@ -8,6 +8,11 @@ from collections import Counter
 from datetime import datetime,timezone
 from .core import HARNESSES,TOPICS,human_text,text_part,topic,CONTROL,HYPOTHESIS,CORRECT,EVIDENCE,DIRECTION,validate_trajectory_shape
 
+SCHEMA="atif-analytics/semantic-v3"
+LEGACY_SCHEMA="atif-analytics/semantic-v2"
+CROSS_ARTIFACT_POLICY="joint-v1"
+MIN_COUNT=5
+MIN_SESSIONS=5
 CLASSIFIER="bge-small-en-v1.5-qwen4b-context-v7"
 SEMANTIC_TOPICS=("inference","agents","world","cloud","writing","product","career","personal","mixed","coordination","unknown")
 TOPIC_ANCHORS={
@@ -36,6 +41,8 @@ INTENTS=tuple(INTENT_ANCHORS)
 INTERVENTIONS=("hypothesis","experimental_design","correction","architecture","implementation")
 RESOLUTION=("direct","context","adjudicated","mixed","unresolved")
 FOLLOW=("tool_activity","response_only","no_response","history_only","message_only","verification_activity")
+ADDITIVE_FOLLOW=FOLLOW[:-1]
+SOURCE_HARNESSES=(*HARNESSES,"Other")
 FORMAL_KEYS=("inputs","sessions","history_only","model_check_activity")
 FORMAL=re.compile(r"\b(?:TLA\+(?=\W|$)|TLC(?: model checker)?|PlusCal|Apalache|formal (?:verification|methods|specification|proof|model)|model.check(?:ing|er)|temporal logic|safety propert(?:y|ies)|liveness propert(?:y|ies)|SMT solver|Z3 solver|Dafny|Coq|Lean theorem|bounded model checking|proof obligation|counterexample trace|state.space exploration)(?=\W|$)",re.I)
 FORMAL_TOOL=re.compile(r"\b(?:tlc2\.TLC|tla2tools|apalache|model.check(?:ing|er)|z3|dafny|coqc|lean --run)\b",re.I)
@@ -469,11 +476,287 @@ def dedup_semantic(records):
         if old is None or rank(r)>rank(old):dedup[r["id"]]=r
     return [dedup[k] for k in sorted(dedup)]
 
-def aggregate_semantic(records,coverage):
+def _joint_suppress_by_intent(rows,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
+    """Joint 2D + flow-aligned k-anonymity suppression for semantic-v3 by_intent.
+
+    Computes the fixed point of:
+    - primary count (<min_count) and distinct-session (<min_sessions) thresholds,
+    - tool_activity / verification_activity / other_tool coupling,
+    - 2D row and column complementary suppression (residuals >= min_count and
+      >= min_sessions, and >= 2 suppressed cells whenever a disclosed row/column
+      has positive residual so linear subtraction cannot recover a single hidden cell),
+    - flow-v1 observable/unobservable/total pool complementary suppression so
+      semantic-v3 and flow-v1 suppress the exact same set of strata.
+    """
+    raw={}
+    sess={}
+    st_count={}
+    st_sess={}
+    for intent in INTERVENTIONS:
+        for col in FOLLOW:
+            raw[(intent,col)]=0
+            sess[(intent,col)]=set()
+        for cap,act in (
+            ("full","verification_like"),
+            ("full","tool_activity"),
+            ("full","response_only"),
+            ("full","no_response"),
+            ("history_only","not_observable"),
+            ("message_only","not_observable"),
+        ):
+            st_count[(intent,cap,act)]=0
+            st_sess[(intent,cap,act)]=set()
+    for r in rows:
+        sid=r["id"]
+        for intent in INTERVENTIONS:
+            b=r["by_intent"][intent]
+            for col in FOLLOW:
+                v=b.get(col,0)
+                if v:
+                    raw[(intent,col)]+=v
+                    sess[(intent,col)].add(sid)
+            ver=b.get("verification_activity",0)
+            ot=b.get("tool_activity",0)-ver
+            resp=b.get("response_only",0)
+            nr=b.get("no_response",0)
+            hist=b.get("history_only",0)
+            msg=b.get("message_only",0)
+            for cap,act,v in (
+                ("full","verification_like",ver),
+                ("full","tool_activity",ot),
+                ("full","response_only",resp),
+                ("full","no_response",nr),
+                ("history_only","not_observable",hist),
+                ("message_only","not_observable",msg),
+            ):
+                if v:
+                    st_count[(intent,cap,act)]+=v
+                    st_sess[(intent,cap,act)].add(sid)
+
+    def _is_small(cnt,sset):
+        return cnt>0 and (cnt<min_count or len(sset)<min_sessions)
+
+    col_to_stratum=(
+        ("response_only","full","response_only"),
+        ("no_response","full","no_response"),
+        ("history_only","history_only","not_observable"),
+        ("message_only","message_only","not_observable"),
+    )
+    sem_sup=set()
+    flow_pool=set()
+
+    # 1. Primary suppressions
+    for intent in INTERVENTIONS:
+        for col,_,_ in col_to_stratum:
+            if _is_small(raw[(intent,col)],sess[(intent,col)]):
+                sem_sup.add((intent,col))
+        if _is_small(raw[(intent,"tool_activity")],sess[(intent,"tool_activity")]):
+            sem_sup.add((intent,"tool_activity"))
+            sem_sup.add((intent,"verification_activity"))
+        elif (_is_small(raw[(intent,"verification_activity")],sess[(intent,"verification_activity")])
+              or _is_small(st_count[(intent,"full","tool_activity")],st_sess[(intent,"full","tool_activity")])):
+            sem_sup.add((intent,"verification_activity"))
+
+    def _sync_coupling():
+        added=False
+        for intent in INTERVENTIONS:
+            if (intent,"tool_activity") in sem_sup and (intent,"verification_activity") not in sem_sup:
+                sem_sup.add((intent,"verification_activity"));added=True
+            for col,cap,act in col_to_stratum:
+                st=(intent,cap,act)
+                if (intent,col) in sem_sup and st_count[st]>0 and st not in flow_pool:
+                    flow_pool.add(st);added=True
+                if st in flow_pool and (intent,col) not in sem_sup:
+                    sem_sup.add((intent,col));added=True
+            st_v=(intent,"full","verification_like")
+            st_o=(intent,"full","tool_activity")
+            if (intent,"verification_activity") in sem_sup or st_v in flow_pool or st_o in flow_pool:
+                if (intent,"verification_activity") not in sem_sup:
+                    sem_sup.add((intent,"verification_activity"));added=True
+                if st_count[st_v]>0 and st_v not in flow_pool:
+                    flow_pool.add(st_v);added=True
+                if st_count[st_o]>0 and st_o not in flow_pool:
+                    flow_pool.add(st_o);added=True
+        return added
+
+    # 2. Iterative 2D + cross-artifact flow fixed point
+    changed=True
+    while changed:
+        changed=_sync_coupling()
+        # 2a. Row complementary suppression across the 5 additive columns
+        for intent in INTERVENTIONS:
+            sup_cols=[c for c in ADDITIVE_FOLLOW if (intent,c) in sem_sup]
+            if not sup_cols:continue
+            res_cnt=sum(raw[(intent,c)] for c in sup_cols)
+            res_ss=set().union(*(sess[(intent,c)] for c in sup_cols))
+            avail=[c for c in ADDITIVE_FOLLOW if (intent,c) not in sem_sup and raw[(intent,c)]>0]
+            if avail and (_is_small(res_cnt,res_ss) or (res_cnt>0 and len(sup_cols)<2)):
+                victim=min(avail,key=lambda c:(raw[(intent,c)],len(sess[(intent,c)]),c))
+                sem_sup.add((intent,victim))
+                changed=True
+        if _sync_coupling():changed=True
+
+        # 2b. Column complementary suppression across all 6 columns
+        for col in FOLLOW:
+            sup_rows=[i for i in INTERVENTIONS if (i,col) in sem_sup]
+            if not sup_rows:continue
+            res_cnt=sum(raw[(i,col)] for i in sup_rows)
+            res_ss=set().union(*(sess[(i,col)] for i in sup_rows))
+            avail=[i for i in INTERVENTIONS if (i,col) not in sem_sup and raw[(i,col)]>0]
+            if avail and (_is_small(res_cnt,res_ss) or (res_cnt>0 and len(sup_rows)<2)):
+                victim=min(avail,key=lambda i:(raw[(i,col)],len(sess[(i,col)]),i))
+                sem_sup.add((victim,col))
+                changed=True
+        # Virtual column other_tool = tool_activity - verification_activity
+        sup_rows_ot=[i for i in INTERVENTIONS if (i,"verification_activity") in sem_sup]
+        if sup_rows_ot:
+            res_cnt=sum(st_count[(i,"full","tool_activity")] for i in sup_rows_ot)
+            res_ss=set().union(*(st_sess[(i,"full","tool_activity")] for i in sup_rows_ot))
+            avail=[i for i in INTERVENTIONS if (i,"verification_activity") not in sem_sup and st_count[(i,"full","tool_activity")]>0]
+            if avail and (_is_small(res_cnt,res_ss) or (res_cnt>0 and len(sup_rows_ot)<2)):
+                victim=min(avail,key=lambda i:(st_count[(i,"full","tool_activity")],len(st_sess[(i,"full","tool_activity")]),i))
+                sem_sup.add((victim,"verification_activity"))
+                changed=True
+        if _sync_coupling():changed=True
+
+        # 2c. Flow-v1 observable / unobservable / total pool complementary suppression
+        obs_sts=[st for st in flow_pool if st[1]=="full"]
+        obs_cnt=sum(st_count[st] for st in obs_sts)
+        obs_ss=set().union(*(st_sess[st] for st in obs_sts)) if obs_sts else set()
+        unknown_obs_sts=[
+            st for st in obs_sts
+            if st[2] not in ("verification_like","tool_activity") or (st[0],"tool_activity") in sem_sup
+        ]
+        uobs_cnt=sum(st_count[st] for st in unknown_obs_sts)
+        uobs_ss=set().union(*(st_sess[st] for st in unknown_obs_sts)) if unknown_obs_sts else set()
+        if _is_small(obs_cnt,obs_ss) or _is_small(uobs_cnt,uobs_ss):
+            cands=[st for st,cnt in st_count.items() if cnt>0 and st[1]=="full" and st not in flow_pool]
+            if cands:
+                victim=min(cands,key=lambda st:(st_count[st],st))
+                flow_pool.add(victim)
+                if _is_small(uobs_cnt,uobs_ss) and victim[2] in ("verification_like","tool_activity"):
+                    sem_sup.add((victim[0],"tool_activity"))
+                changed=True
+                continue
+            elif _is_small(uobs_cnt,uobs_ss):
+                tool_cands=[i for i in INTERVENTIONS if (i,"tool_activity") not in sem_sup and raw[(i,"tool_activity")]>0]
+                if tool_cands:
+                    victim_i=min(tool_cands,key=lambda i:(raw[(i,"tool_activity")],len(sess[(i,"tool_activity")]),i))
+                    sem_sup.add((victim_i,"tool_activity"))
+                    changed=True
+                    continue
+
+        unobs_sts=[st for st in flow_pool if st[1]!="full"]
+        unobs_cnt=sum(st_count[st] for st in unobs_sts)
+        unobs_ss=set().union(*(st_sess[st] for st in unobs_sts)) if unobs_sts else set()
+        if _is_small(unobs_cnt,unobs_ss):
+            cands=[st for st,cnt in st_count.items() if cnt>0 and st[1]!="full" and st not in flow_pool]
+            if cands:
+                victim=min(cands,key=lambda st:(st_count[st],st))
+                flow_pool.add(victim)
+                changed=True
+                continue
+
+        tot_cnt=obs_cnt+unobs_cnt
+        tot_ss=obs_ss|unobs_ss
+        if _is_small(tot_cnt,tot_ss):
+            cands=[st for st,cnt in st_count.items() if cnt>0 and st not in flow_pool]
+            if cands:
+                victim=min(cands,key=lambda st:(st_count[st],st))
+                flow_pool.add(victim)
+                changed=True
+
+    by_intent={
+        intent:{
+            col:(None if (intent,col) in sem_sup else raw[(intent,col)])
+            for col in FOLLOW
+        }
+        for intent in INTERVENTIONS
+    }
+    return by_intent,flow_pool
+
+
+def _suppress_formal(rows,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
+    f_inputs=sum(r["formal"].get("inputs",0) for r in rows)
+    f_sessions=sum(r["formal"].get("sessions",0) for r in rows)
+    f_hist=sum(r["formal"].get("history_only",0) for r in rows)
+    f_mc=sum(r["formal"].get("model_check_activity",0) for r in rows)
+    if f_inputs==0:
+        return {"inputs":0,"sessions":0,"history_only":0,"model_check_activity":0}
+    if f_inputs<min_count or f_sessions<min_sessions:
+        return {"inputs":f_inputs,"sessions":f_sessions,"history_only":None,"model_check_activity":None}
+    f_hist_sess={r["id"] for r in rows if r["formal"].get("history_only",0)>0}
+    f_mc_sess={r["id"] for r in rows if r["formal"].get("model_check_activity",0)>0}
+    hist_val=None if (f_hist>0 and (f_hist<min_count or len(f_hist_sess)<min_sessions)) else f_hist
+    mc_val=None if (f_mc>0 and (f_mc<min_count or len(f_mc_sess)<min_sessions)) else f_mc
+    while True:
+        disclosed=(hist_val or 0)+(mc_val or 0)
+        res=f_inputs-disclosed
+        res_sess={
+            r["id"] for r in rows
+            if (r["formal"].get("inputs",0)
+                -(r["formal"].get("history_only",0) if hist_val is not None else 0)
+                -(r["formal"].get("model_check_activity",0) if mc_val is not None else 0))>0
+        }
+        if res==0 or (res>=min_count and len(res_sess)>=min_sessions):
+            break
+        cands=[]
+        if hist_val is not None and hist_val>0:cands.append((hist_val,len(f_hist_sess),"history_only"))
+        if mc_val is not None and mc_val>0:cands.append((mc_val,len(f_mc_sess),"model_check_activity"))
+        if not cands:break
+        _,_,victim=min(cands)
+        if victim=="history_only":hist_val=None
+        else:mc_val=None
+    return {"inputs":f_inputs,"sessions":f_sessions,"history_only":hist_val,"model_check_activity":mc_val}
+
+
+def _pool_sources(counts,sess,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
+    kept=[]
+    other_inputs=0
+    other_sessions=0
+    for h in HARNESSES:
+        if h not in counts:continue
+        ci,cs=counts[h],sess[h]
+        if ci<min_count or cs<min_sessions:
+            other_inputs+=ci;other_sessions+=cs
+        else:
+            kept.append({"harness":h,"inputs":ci,"sessions":cs})
+    while other_inputs>0 and (other_inputs<min_count or other_sessions<min_sessions) and kept:
+        victim=min(kept,key=lambda r:(r["sessions"],r["inputs"],r["harness"]))
+        kept.remove(victim)
+        other_inputs+=victim["inputs"]
+        other_sessions+=victim["sessions"]
+    sources=list(kept)
+    if other_inputs>0:
+        sources.append({"harness":"Other","inputs":other_inputs,"sessions":other_sessions})
+    return sources
+
+
+def aggregate_semantic(records,coverage,*,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
+    if type(min_count) is not int or min_count<MIN_COUNT or type(min_sessions) is not int or min_sessions<MIN_SESSIONS:
+        raise ValueError("min_count and min_sessions must be integers >= 5")
     rows=dedup_semantic(records); counts=Counter(); sess=Counter()
     for r in rows:counts[r["harness"]]+=r["inputs"];sess[r["harness"]]+=1
     def sumfield(field,keys):return {k:sum(r[field].get(k,0) for r in rows) for k in keys}
-    s={"schema":"atif-analytics/semantic-v2","classifier":CLASSIFIER,"generated_at":datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00","Z"),"inputs":sum(counts.values()),"sessions":len(rows),"topics":sumfield("topics",SEMANTIC_TOPICS),"resolution":sumfield("resolution",RESOLUTION),"intents":sumfield("intents",INTENTS),"followthrough":sumfield("followthrough",FOLLOW),"formal":sumfield("formal",FORMAL_KEYS),"by_intent":{k:{q:sum(r["by_intent"][k].get(q,0) for r in rows) for q in FOLLOW} for k in INTERVENTIONS},"sources":[{"harness":h,"inputs":counts[h],"sessions":sess[h]} for h in HARNESSES if h in counts],"coverage":{k:int(coverage.get(k,0)) for k in ("discovered","processed","failed","skipped","pending")}}
+    by_intent,_=_joint_suppress_by_intent(rows,min_count=min_count,min_sessions=min_sessions)
+    formal=_suppress_formal(rows,min_count=min_count,min_sessions=min_sessions)
+    sources=_pool_sources(counts,sess,min_count=min_count,min_sessions=min_sessions)
+    s={
+        "schema":SCHEMA,
+        "classifier":CLASSIFIER,
+        "generated_at":datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00","Z"),
+        "privacy":{"min_count":min_count,"min_sessions":min_sessions,"cross_artifact":CROSS_ARTIFACT_POLICY},
+        "inputs":sum(counts.values()),
+        "sessions":len(rows),
+        "topics":sumfield("topics",SEMANTIC_TOPICS),
+        "resolution":sumfield("resolution",RESOLUTION),
+        "intents":sumfield("intents",INTENTS),
+        "followthrough":sumfield("followthrough",FOLLOW),
+        "formal":formal,
+        "by_intent":by_intent,
+        "sources":sources,
+        "coverage":{k:int(coverage.get(k,0)) for k in ("discovered","processed","failed","skipped","pending")},
+    }
     return validate_semantic(s)
 
 def validate_semantic(s):
@@ -481,23 +764,109 @@ def validate_semantic(s):
         if not x:raise ValueError("invalid semantic aggregate")
     def count(x):return type(x) is int and x>=0
     def table(t,keys):req(type(t) is dict and set(t)==set(keys) and all(count(v) for v in t.values()))
-    req(type(s) is dict and set(s)=={"schema","classifier","generated_at","inputs","sessions","topics","resolution","intents","followthrough","formal","by_intent","sources","coverage"})
-    req(s["schema"]=="atif-analytics/semantic-v2" and s["classifier"]==CLASSIFIER)
+    req(type(s) is dict and "schema" in s and s["schema"] in (LEGACY_SCHEMA,SCHEMA))
+    is_v3=s["schema"]==SCHEMA
+    base_keys={"schema","classifier","generated_at","inputs","sessions","topics","resolution","intents","followthrough","formal","by_intent","sources","coverage"}
+    expected_keys=base_keys|{"privacy"} if is_v3 else base_keys
+    req(set(s)==expected_keys)
+    req(s["classifier"]==CLASSIFIER)
     req(isinstance(s["generated_at"],str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",s["generated_at"]))
     req(count(s["inputs"]) and count(s["sessions"]) and s["sessions"]<=s["inputs"])
     for k,ks in (("topics",SEMANTIC_TOPICS),("resolution",RESOLUTION),("intents",INTENTS)):
         table(s[k],ks);req(sum(s[k].values())==s["inputs"])
     req(s["topics"]["unknown"]==s["resolution"]["unresolved"])
-    table(s["formal"],FORMAL_KEYS)
-    req(s["formal"]["inputs"]<=s["inputs"] and s["formal"]["sessions"]<=min(s["formal"]["inputs"],s["sessions"]) and s["formal"]["history_only"]+s["formal"]["model_check_activity"]<=s["formal"]["inputs"])
     table(s["followthrough"],FOLLOW)
     req(set(s["by_intent"])==set(INTERVENTIONS))
-    for k in INTERVENTIONS:
-        t=s["by_intent"][k];table(t,FOLLOW)
-        req(sum(t[q] for q in FOLLOW[:-1])==s["intents"][k] and t["verification_activity"]<=t["tool_activity"])
-    req(all(sum(s["by_intent"][k][q] for k in INTERVENTIONS)==s["followthrough"][q] for q in FOLLOW))
-    req(isinstance(s["sources"],list) and all(set(r)=={"harness","inputs","sessions"} and r["harness"] in HARNESSES and count(r["inputs"]) and count(r["sessions"]) for r in s["sources"]))
-    req(len({r["harness"] for r in s["sources"]})==len(s["sources"]) and sum(r["inputs"] for r in s["sources"])==s["inputs"] and sum(r["sessions"] for r in s["sources"])==s["sessions"])
+    if not is_v3:
+        table(s["formal"],FORMAL_KEYS)
+        req(s["formal"]["inputs"]<=s["inputs"] and s["formal"]["sessions"]<=min(s["formal"]["inputs"],s["sessions"]) and s["formal"]["history_only"]+s["formal"]["model_check_activity"]<=s["formal"]["inputs"])
+        for k in INTERVENTIONS:
+            t=s["by_intent"][k];table(t,FOLLOW)
+            req(sum(t[q] for q in FOLLOW[:-1])==s["intents"][k] and t["verification_activity"]<=t["tool_activity"])
+        req(all(sum(s["by_intent"][k][q] for k in INTERVENTIONS)==s["followthrough"][q] for q in FOLLOW))
+        req(isinstance(s["sources"],list) and all(set(r)=={"harness","inputs","sessions"} and r["harness"] in HARNESSES and count(r["inputs"]) and count(r["sessions"]) for r in s["sources"]))
+        req(len({r["harness"] for r in s["sources"]})==len(s["sources"]) and sum(r["inputs"] for r in s["sources"])==s["inputs"] and sum(r["sessions"] for r in s["sources"])==s["sessions"])
+    else:
+        priv=s["privacy"]
+        req(type(priv) is dict and set(priv)=={"min_count","min_sessions","cross_artifact"})
+        min_c,min_s=priv["min_count"],priv["min_sessions"]
+        req(type(min_c) is int and min_c>=MIN_COUNT and type(min_s) is int and min_s>=MIN_SESSIONS and priv["cross_artifact"]==CROSS_ARTIFACT_POLICY)
+        req(s["followthrough"]["verification_activity"]<=s["followthrough"]["tool_activity"])
+        req(sum(s["followthrough"][q] for q in ADDITIVE_FOLLOW)==sum(s["intents"][k] for k in INTERVENTIONS))
+        # Formal table validation
+        f=s["formal"]
+        req(type(f) is dict and set(f)==set(FORMAL_KEYS))
+        req(count(f["inputs"]) and count(f["sessions"]) and f["inputs"]<=s["inputs"] and f["sessions"]<=min(f["inputs"],s["sessions"]))
+        f_hist,f_mc=f["history_only"],f["model_check_activity"]
+        req(all(v is None or (count(v) and (v==0 or v>=min_c)) for v in (f_hist,f_mc)))
+        if f["inputs"]==0:
+            req(f_hist==0 and f_mc==0)
+        elif (0<f["inputs"]<min_c) or (0<f["sessions"]<min_s):
+            req(f_hist is None and f_mc is None)
+        f_disclosed=(f_hist or 0)+(f_mc or 0)
+        req(f_disclosed<=f["inputs"])
+        f_res=f["inputs"]-f_disclosed
+        if f_disclosed>0:
+            req(f_res==0 or f_res>=min_c)
+        # by_intent 2D validation
+        for k in INTERVENTIONS:
+            t=s["by_intent"][k]
+            req(type(t) is dict and set(t)==set(FOLLOW))
+            req(all(v is None or (count(v) and (v==0 or v>=min_c)) for v in t.values()))
+            if s["intents"][k]==0:
+                req(all(v==0 for v in t.values()))
+            if t["tool_activity"] is None:
+                req(t["verification_activity"] is None)
+            elif t["tool_activity"]==0:
+                req(t["verification_activity"]==0)
+            elif t["verification_activity"] is not None:
+                req(t["verification_activity"]<=t["tool_activity"])
+                ot=t["tool_activity"]-t["verification_activity"]
+                req(ot==0 or ot>=min_c)
+            null_add=sum(1 for q in ADDITIVE_FOLLOW if t[q] is None)
+            disclosed=sum(t[q] for q in ADDITIVE_FOLLOW if t[q] is not None)
+            row_res=s["intents"][k]-disclosed
+            req(row_res>=0)
+            if null_add==0:
+                req(row_res==0)
+            else:
+                req(row_res==0 or row_res>=min_c or (disclosed==0 and s["intents"][k]<min_c))
+                req(disclosed==0 or row_res==0 or null_add>=2)
+        for q in FOLLOW:
+            null_col=sum(1 for k in INTERVENTIONS if s["by_intent"][k][q] is None)
+            disclosed=sum(s["by_intent"][k][q] for k in INTERVENTIONS if s["by_intent"][k][q] is not None)
+            col_res=s["followthrough"][q]-disclosed
+            req(col_res>=0)
+            if s["followthrough"][q]==0 and q!="verification_activity":
+                req(null_col==0)
+            if null_col==0:
+                req(col_res==0)
+            else:
+                req(col_res==0 or col_res>=min_c or (disclosed==0 and s["followthrough"][q]<min_c))
+                req(disclosed==0 or col_res==0 or null_col>=2)
+        # Virtual column other_tool = tool_activity - verification_activity
+        total_ot=s["followthrough"]["tool_activity"]-s["followthrough"]["verification_activity"]
+        null_ot=sum(1 for k in INTERVENTIONS if s["by_intent"][k]["tool_activity"] is None or s["by_intent"][k]["verification_activity"] is None)
+        disclosed_ot=sum(
+            s["by_intent"][k]["tool_activity"]-s["by_intent"][k]["verification_activity"]
+            for k in INTERVENTIONS
+            if s["by_intent"][k]["tool_activity"] is not None and s["by_intent"][k]["verification_activity"] is not None
+        )
+        ot_res=total_ot-disclosed_ot
+        req(ot_res>=0)
+        if null_ot==0:
+            req(ot_res==0)
+        else:
+            req(ot_res==0 or ot_res>=min_c or (disclosed_ot==0 and total_ot<min_c))
+            req(disclosed_ot==0 or ot_res==0 or null_ot>=2)
+        # Sources validation
+        req(isinstance(s["sources"],list))
+        for r in s["sources"]:
+            req(type(r) is dict and set(r)=={"harness","inputs","sessions"} and r["harness"] in SOURCE_HARNESSES)
+            req(count(r["inputs"]) and count(r["sessions"]) and r["inputs"]>0 and r["sessions"]>0 and r["sessions"]<=r["inputs"])
+            whole_other=(len(s["sources"])==1 and r["harness"]=="Other" and r["inputs"]==s["inputs"] and r["sessions"]==s["sessions"])
+            req((r["inputs"]>=min_c and r["sessions"]>=min_s) or whole_other)
+        req(len({r["harness"] for r in s["sources"]})==len(s["sources"]) and sum(r["inputs"] for r in s["sources"])==s["inputs"] and sum(r["sessions"] for r in s["sources"])==s["sessions"])
     table(s["coverage"],("discovered","processed","failed","skipped","pending"))
     req(sum(s["coverage"][k] for k in ("processed","failed","skipped","pending"))==s["coverage"]["discovered"])
     return s

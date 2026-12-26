@@ -46,20 +46,21 @@ def record_paths(capture, moves, actions):
     }
 
 
-def _coarsen_interventions(counts,k,*,stratum_sessions=None,path_sessions=None):
+def _coarsen_interventions(counts,k,*,stratum_sessions=None,path_sessions=None,force_pool=None):
     """Whole-stratum suppression prevents rare next-label subtraction.
 
-    The previously published semantic-v2 action margins are exact. If any
-    next-move bin is small (fewer than k turns or fewer than k distinct
+    If any next-move bin is small (fewer than k turns or fewer than k distinct
     sessions), release only that stratum's total, so subtracting its released
     paths from its known total cannot identify a rare next bin. Tiny strata
-    (<k turns or <k distinct sessions) are pooled without their labels.
+    (<k turns or <k distinct sessions) and strata in force_pool (suppressed in
+    paired semantic-v3) are pooled without their labels.
     Complementary suppression is enforced independently for observable
     (capture=="full") and unobservable (capture!="full") pools so subtracting
     known paths from intervention.observable or total-observable cannot isolate
     a rare residual. Only a whole-population side total or whole-population
     pool may remain <k.
     """
+    forced=force_pool or set()
     strata={}
     for (intent,capture,action,nxt),n in sorted(counts.items()):
         strata.setdefault((intent,capture,action),{})[nxt]=n
@@ -71,7 +72,7 @@ def _coarsen_interventions(counts,k,*,stratum_sessions=None,path_sessions=None):
     for key,ns in strata.items():
         total=sum(ns.values())
         s_count=len(stratum_sessions.get(key,())) if stratum_sessions is not None else total
-        if total<k or s_count<k:
+        if key in forced or total<k or s_count<k:
             if key[1]=="full":
                 obs_pooled+=total
                 if stratum_sessions is not None:obs_pooled_sessions.update(stratum_sessions.get(key,()))
@@ -143,12 +144,33 @@ def _coarsen_trajectories(counts,k):
 def snapshot_digest(s):
     """Hash only the public aggregate; timestamp and digest itself are excluded."""
     return sha256(json.dumps({k:v for k,v in s.items() if k not in ("generated_at","snapshot_digest")},
-       sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()).hexdigest()
+       sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode()).hexdigest()
 
 
 def semantic_digest(semantic):
-    """Bind the companion snapshot to every fixed semantic-v2 field."""
-    return sha256(json.dumps({k:v for k,v in semantic.items() if k!="generated_at"},sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()).hexdigest()
+    """Bind the companion snapshot to every fixed semantic-v2/v3 field."""
+    return sha256(json.dumps({k:v for k,v in semantic.items() if k!="generated_at"},sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode()).hexdigest()
+
+
+def _semantic_suppressed_strata(semantic):
+    """Return the set of (intent, capture, action) strata suppressed in semantic-v3."""
+    if semantic.get("schema")!="atif-analytics/semantic-v3":
+        return set()
+    forced=set()
+    for m in INTERVENTION_INTENTS:
+        row=semantic["by_intent"][m]
+        if row["tool_activity"] is None or row["verification_activity"] is None:
+            forced.add((m,"full","verification_like"))
+            forced.add((m,"full","tool_activity"))
+        for col,cap,act in (
+            ("response_only","full","response_only"),
+            ("no_response","full","no_response"),
+            ("history_only","history_only","not_observable"),
+            ("message_only","message_only","not_observable"),
+        ):
+            if row[col] is None:
+                forced.add((m,cap,act))
+    return forced
 
 
 def aggregate_flow(records,semantic,k=MIN_COUNT):
@@ -205,10 +227,11 @@ def aggregate_flow(records,semantic,k=MIN_COUNT):
     observed=sum(semantic["followthrough"][k] for k in ("tool_activity","response_only","no_response"))
     if observable!=observed:raise ValueError("observable total differs")
     if quality["abstained"]+quality["explicit_other"]!=semantic["intents"]["other"]:raise ValueError("legacy other totals differ")
+    force_pool=_semantic_suppressed_strata(semantic)
     out={"schema":SCHEMA,"classifier":semantic["classifier"],"generated_at":semantic["generated_at"],
         "inputs":inputs,"sessions":sessions,"coverage":dict(semantic["coverage"]),"privacy":{"min_count":k},
         "intent_resolution":{key:quality[key] for key in QUALITY},"semantic_digest":semantic_digest(semantic),
-        "intervention":{"total":total,"observable":observable,"paths":_coarsen_interventions(ic,k,stratum_sessions=stratum_sessions,path_sessions=path_sessions)},
+        "intervention":{"total":total,"observable":observable,"paths":_coarsen_interventions(ic,k,stratum_sessions=stratum_sessions,path_sessions=path_sessions,force_pool=force_pool)},
         "trajectories":{"total":sessions,"max_inputs":MAX_INPUTS,"paths":_coarsen_trajectories(tc,k)}}
     out["snapshot_digest"]=snapshot_digest(out)
     return validate_flow(out,semantic=semantic)
@@ -275,44 +298,122 @@ def validate_flow(s,semantic=None):
         req(b["total"]==sum(semantic["intents"][m] for m in INTERVENTION_INTENTS))
         req(b["observable"]==sum(semantic["followthrough"][m] for m in ("tool_activity","response_only","no_response")))
         req(q["explicit_other"]+q["abstained"]==semantic["intents"]["other"])
+        if semantic.get("schema")=="atif-analytics/semantic-v3":
+            flow_strata=Counter()
+            for p in b["paths"]:
+                if p["capture"]!=SUPPRESSED:
+                    flow_strata[(p["intent"],p["capture"],p["action"])]+=p["count"]
+            for (intent,cap,act),cnt in flow_strata.items():
+                row=semantic["by_intent"][intent]
+                if act in ("verification_like","tool_activity"):
+                    req(row["tool_activity"] is not None and row["verification_activity"] is not None)
+                    expected=row["verification_activity"] if act=="verification_like" else row["tool_activity"]-row["verification_activity"]
+                else:
+                    col=cap if act=="not_observable" else act
+                    req(row[col] is not None)
+                    expected=row[col]
+                req(cnt==expected)
     req(s["snapshot_digest"]==snapshot_digest(s))
     return s
 
 
 def paired_privacy_audit(semantic,flow,projects=None):
-    """Audit cross-artifact privacy coupling across semantic-v2, flow-v1, and projects-v2.
+    """Audit cross-artifact privacy coupling across semantic-v2/v3, flow-v1, and projects-v2.
 
     Validates paired digests and flags:
-    - exact semantic.by_intent implied (intent, capture, action) strata with 0 < count < k,
+    - disclosed semantic.by_intent implied (intent, capture, action) strata with 0 < count < k,
     - flow/semantic stratum residuals (semantic implied minus flow released) with 0 < residual < k,
+    - flow disclosing strata suppressed in semantic-v3, or cross-artifact pool subtraction
+      residuals with 0 < residual < k,
     - small intent_resolution sub-counts splitting semantic.intents.other,
     - optional project companion unattributed or cross-snapshot residuals with 0 < residual < k_proj.
     """
     from .semantic import validate_semantic
     validate_semantic(semantic)
     validate_flow(flow,semantic=semantic)
-    k=flow["privacy"]["min_count"]
+    is_v3=semantic.get("schema")=="atif-analytics/semantic-v3"
+    k=max(flow["privacy"]["min_count"],semantic["privacy"]["min_count"]) if is_v3 else flow["privacy"]["min_count"]
     findings=[]
     flow_strata=Counter()
+    known_obs=0
+    known_unobs=0
     for p in flow["intervention"]["paths"]:
         if p["capture"]!=SUPPRESSED:
             flow_strata[(p["intent"],p["capture"],p["action"])]+=p["count"]
+            if p["capture"]=="full":known_obs+=p["count"]
+            else:known_unobs+=p["count"]
+    obs_leaked_from_pool=0
+    unobs_leaked_from_pool=0
     for intent in INTERVENTION_INTENTS:
         row=semantic["by_intent"][intent]
-        implied=(
-            ("full","verification_like",row["verification_activity"]),
-            ("full","tool_activity",row["tool_activity"]-row["verification_activity"]),
-            ("full","response_only",row["response_only"]),
-            ("full","no_response",row["no_response"]),
-            ("history_only","not_observable",row["history_only"]),
-            ("message_only","not_observable",row["message_only"]),
-        )
-        for capture,action,val in implied:
-            if 0<val<k:
-                findings.append({"kind":"semantic_by_intent_small_cell","intent":intent,"capture":capture,"action":action,"count":val,"threshold":k})
-            res=val-flow_strata[(intent,capture,action)]
-            if 0<res<k:
-                findings.append({"kind":"flow_semantic_stratum_residual","intent":intent,"capture":capture,"action":action,"residual":res,"threshold":k})
+        if not is_v3:
+            implied=(
+                ("full","verification_like",row["verification_activity"]),
+                ("full","tool_activity",row["tool_activity"]-row["verification_activity"]),
+                ("full","response_only",row["response_only"]),
+                ("full","no_response",row["no_response"]),
+                ("history_only","not_observable",row["history_only"]),
+                ("message_only","not_observable",row["message_only"]),
+            )
+            for capture,action,val in implied:
+                if 0<val<k:
+                    findings.append({"kind":"semantic_by_intent_small_cell","intent":intent,"capture":capture,"action":action,"count":val,"threshold":k})
+                res=val-flow_strata[(intent,capture,action)]
+                if 0<res<k:
+                    findings.append({"kind":"flow_semantic_stratum_residual","intent":intent,"capture":capture,"action":action,"residual":res,"threshold":k})
+        else:
+            if row["tool_activity"] is not None and row["verification_activity"] is not None:
+                for action,val in (
+                    ("verification_like",row["verification_activity"]),
+                    ("tool_activity",row["tool_activity"]-row["verification_activity"]),
+                ):
+                    if 0<val<k:
+                        findings.append({"kind":"semantic_by_intent_small_cell","intent":intent,"capture":"full","action":action,"count":val,"threshold":k})
+                    fval=flow_strata[(intent,"full",action)]
+                    res=val-fval
+                    if 0<res<k:
+                        findings.append({"kind":"flow_semantic_stratum_residual","intent":intent,"capture":"full","action":action,"residual":res,"threshold":k})
+                    if val>0 and fval==0:
+                        obs_leaked_from_pool+=val
+            else:
+                for action in ("verification_like","tool_activity"):
+                    if flow_strata[(intent,"full",action)]>0:
+                        findings.append({"kind":"flow_discloses_suppressed_semantic_stratum","intent":intent,"capture":"full","action":action,"count":flow_strata[(intent,"full",action)],"threshold":k})
+                if row["tool_activity"] is not None:
+                    val=row["tool_activity"]
+                    if 0<val<k:
+                        findings.append({"kind":"semantic_by_intent_small_cell","intent":intent,"capture":"full","action":"tool_activity","count":val,"threshold":k})
+                    if val>0:
+                        obs_leaked_from_pool+=val
+            for col,capture,action in (
+                ("response_only","full","response_only"),
+                ("no_response","full","no_response"),
+                ("history_only","history_only","not_observable"),
+                ("message_only","message_only","not_observable"),
+            ):
+                val=row[col]
+                fval=flow_strata[(intent,capture,action)]
+                if val is None:
+                    if fval>0:
+                        findings.append({"kind":"flow_discloses_suppressed_semantic_stratum","intent":intent,"capture":capture,"action":action,"count":fval,"threshold":k})
+                else:
+                    if 0<val<k:
+                        findings.append({"kind":"semantic_by_intent_small_cell","intent":intent,"capture":capture,"action":action,"count":val,"threshold":k})
+                    res=val-fval
+                    if 0<res<k:
+                        findings.append({"kind":"flow_semantic_stratum_residual","intent":intent,"capture":capture,"action":action,"residual":res,"threshold":k})
+                    if val>0 and fval==0:
+                        if capture=="full":obs_leaked_from_pool+=val
+                        else:unobs_leaked_from_pool+=val
+    if is_v3:
+        obs_pool=flow["intervention"]["observable"]-known_obs
+        unobs_pool=(flow["intervention"]["total"]-flow["intervention"]["observable"])-known_unobs
+        obs_rem=obs_pool-obs_leaked_from_pool
+        unobs_rem=unobs_pool-unobs_leaked_from_pool
+        if (known_obs>0 or obs_leaked_from_pool>0) and 0<obs_rem<k:
+            findings.append({"kind":"flow_semantic_observable_pool_residual","residual":obs_rem,"threshold":k})
+        if (known_unobs>0 or unobs_leaked_from_pool>0) and 0<unobs_rem<k:
+            findings.append({"kind":"flow_semantic_unobservable_pool_residual","residual":unobs_rem,"threshold":k})
     q=flow["intent_resolution"]
     if q["explicit_other"]>0 and q["abstained"]>0:
         for field in ("explicit_other","abstained"):

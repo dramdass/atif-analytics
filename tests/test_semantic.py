@@ -297,3 +297,172 @@ class TestSemantic(unittest.TestCase):
                 self.assertIsNotNone(c.child.poll())
                 self.assertTrue(c.child.stdin.closed and c.child.stdout.closed)
         self.assertFalse([w for w in caught if issubclass(w.category,ResourceWarning)])
+
+    def test_semantic_v3_joint_k_anonymity_sources_formal_and_legacy_v2_compat(self):
+        import copy
+        from pathlib import Path
+        from atif_analytics.cli import snapshots_substantively_equal
+        from atif_analytics.flow import record_paths
+        from atif_analytics.semantic import SCHEMA,LEGACY_SCHEMA,INTERVENTIONS,FOLLOW
+        # 1. Checked-in legacy semantic-v2 snapshot continues to validate cleanly.
+        root=Path(__file__).resolve().parents[1]
+        legacy=json.loads((root/"data/semantic-snapshot.json").read_text())
+        self.assertEqual(legacy["schema"],LEGACY_SCHEMA)
+        validate_semantic(legacy)
+
+        # Helper to build deduplicated semantic records directly.
+        def mk(sid,harness,capture,turns,fi=0,fmc=0):
+            from collections import Counter
+            moves=[m for m,_ in turns]; actions=[a for _,a in turns]
+            intents=Counter("other" if m=="unknown" else m for m in moves)
+            follow=Counter({k:0 for k in FOLLOW})
+            by_intent={k:{q:0 for q in FOLLOW} for k in INTERVENTIONS}
+            for m,a in turns:
+                if m not in INTERVENTIONS:continue
+                ver=a=="verification_like"
+                o=capture if a=="not_observable" else ("tool_activity" if ver else a)
+                follow[o]+=1;by_intent[m][o]+=1
+                if ver:follow["verification_activity"]+=1;by_intent[m]["verification_activity"]+=1
+            return {
+                "id":sid,"harness":harness,"inputs":len(turns),
+                "turn_index":[{"topic":"agents","resolution":"direct","intent":m} for m in moves],
+                "topics":{"agents":len(turns)},"resolution":{"direct":len(turns)},
+                "intents":dict(intents),"followthrough":dict(follow),
+                "formal":{"inputs":fi,"sessions":1 if fi else 0,"history_only":fi if capture=="history_only" else 0,"model_check_activity":fmc if capture=="full" else 0},
+                "by_intent":by_intent,"capture":capture,"flow":record_paths(capture,moves,actions),
+            }
+
+        # 2. Sources pooling: Pi (1,1) + Antigravity (12,6) + Claude (60,10) + Claude History (50,10)
+        #    -> Pi pools with smallest kept harness (Antigravity) into Other (13,7).
+        recs=[]
+        for i in range(10):
+            recs.append(mk(f"c{i}","Claude","full",[
+                ("hypothesis","verification_like"),
+                ("hypothesis","tool_activity"),
+                ("correction","verification_like"),
+                ("correction","tool_activity"),
+                ("correction","response_only"),
+                ("implementation","response_only"),
+            ],fi=2 if i<5 else 0,fmc=1 if i<2 else 0))
+        for i in range(10):
+            recs.append(mk(f"h{i}","Claude History","history_only",[
+                ("hypothesis","not_observable"),
+                ("experimental_design","not_observable"),
+                ("correction","not_observable"),
+                ("architecture","not_observable"),
+                ("implementation","not_observable"),
+            ],fi=4 if i<5 else 0))
+        for i in range(6):
+            recs.append(mk(f"a{i}","Antigravity","message_only",[
+                ("correction","not_observable"),
+                ("implementation","not_observable"),
+            ]))
+        # Small Pi session + sub-k cells (hypothesis.no_response=2, experimental_design.no_response=3, architecture.response_only=7)
+        recs.append(mk("pi0","Pi","full",[("question","response_only")]))
+        for i in range(2):
+            recs[i]["by_intent"]["hypothesis"]["no_response"]+=1
+            recs[i]["followthrough"]["no_response"]+=1
+            recs[i]["intents"]["hypothesis"]+=1
+            recs[i]["inputs"]+=1
+            recs[i]["topics"]["agents"]+=1
+            recs[i]["resolution"]["direct"]+=1
+        for i in range(3):
+            recs[i]["by_intent"]["experimental_design"]["no_response"]+=1
+            recs[i]["followthrough"]["no_response"]+=1
+            recs[i]["intents"]["experimental_design"]=recs[i]["intents"].get("experimental_design",0)+1
+            recs[i]["inputs"]+=1
+            recs[i]["topics"]["agents"]+=1
+            recs[i]["resolution"]["direct"]+=1
+        s=aggregate_semantic(recs,{"discovered":len(recs),"processed":len(recs)})
+        self.assertEqual(s["schema"],SCHEMA)
+        self.assertEqual(s["privacy"],{"min_count":5,"min_sessions":5,"cross_artifact":"joint-v1"})
+        # Pi pooled with Antigravity into Other (13 inputs, 7 sessions)
+        src_map={r["harness"]:(r["inputs"],r["sessions"]) for r in s["sources"]}
+        self.assertNotIn("Pi",src_map)
+        self.assertNotIn("Antigravity",src_map)
+        self.assertEqual(src_map["Other"],(13,7))
+        # Formal: inputs=30, sessions=10, history_only=20 disclosed, model_check_activity=2 -> None
+        self.assertEqual(s["formal"],{"inputs":30,"sessions":10,"history_only":20,"model_check_activity":None})
+        # Sub-k cells suppressed; row and col complementary suppression applied
+        self.assertIsNone(s["by_intent"]["hypothesis"]["no_response"])
+        self.assertIsNone(s["by_intent"]["experimental_design"]["no_response"])
+        # JSON round-trip with allow_nan=False and substantive comparison with None cells
+        raw_json=json.dumps(s,allow_nan=False)
+        s_copy=json.loads(raw_json)
+        s_copy["generated_at"]="2026-12-27T00:00:00Z"
+        s_copy["coverage"]["discovered"]+=1
+        s_copy["coverage"]["processed"]+=1
+        self.assertTrue(snapshots_substantively_equal(s,s_copy))
+        validate_semantic(s_copy)
+
+        # 3. Tool_activity / verification_activity / other_tool coupling:
+        #    other_tool = 2 < 5 suppresses verification_activity (and triggers col complementary suppression).
+        ot_recs=[]
+        for i in range(8):
+            turns=[("hypothesis","verification_like"),("correction","verification_like"),("correction","tool_activity")]
+            if i<2:turns.append(("hypothesis","tool_activity")) # other_tool = 2 < 5
+            ot_recs.append(mk(f"ot{i}","Claude","full",turns))
+        s_ot=aggregate_semantic(ot_recs,{"discovered":8,"processed":8})
+        validate_semantic(s_ot)
+        self.assertIsNone(s_ot["by_intent"]["hypothesis"]["verification_activity"])
+        self.assertIsNone(s_ot["by_intent"]["correction"]["verification_activity"])
+
+        # 4. Formal complementary residual suppression when inputs - history_only < 5
+        fm_recs=[mk(f"fh{i}","Claude History","history_only",[("question","not_observable")]*4,fi=4) for i in range(5)]
+        fm_recs+=[mk(f"ff{i}","Claude","full",[("question","response_only")]*2,fi=1,fmc=0) for i in range(2)]
+        s_fm=aggregate_semantic(fm_recs,{"discovered":7,"processed":7})
+        validate_semantic(s_fm)
+        self.assertEqual(s_fm["formal"]["inputs"],22)
+        self.assertEqual(s_fm["formal"]["sessions"],7)
+        self.assertIsNone(s_fm["formal"]["history_only"])
+
+        # 5. Formal small total (< min_count or < min_sessions) suppresses both sub-counts to None.
+        small_fm=[mk(f"sf{i}","Claude","full",[("question","response_only")],fi=1 if i==0 else 0,fmc=1 if i==0 else 0) for i in range(5)]
+        s_sfm=aggregate_semantic(small_fm,{"discovered":5,"processed":5})
+        validate_semantic(s_sfm)
+        self.assertEqual(s_sfm["formal"],{"inputs":1,"sessions":1,"history_only":None,"model_check_activity":None})
+
+        # 6. Negative validation tests for semantic-v3
+        def mutated(fn):
+            m=copy.deepcopy(s);fn(m);return m
+        bad_cases=[
+            mutated(lambda d:d["privacy"].update({"min_count":4})),
+            mutated(lambda d:d["privacy"].update({"min_sessions":4})),
+            mutated(lambda d:d["privacy"].update({"cross_artifact":"other"})),
+            mutated(lambda d:d["privacy"].update({"extra":1})),
+            mutated(lambda d:d.pop("privacy")),
+            mutated(lambda d:d["by_intent"]["hypothesis"].update({"no_response":2})), # sub-k cell
+            mutated(lambda d:d["by_intent"]["correction"].update({"tool_activity":None})), # tool None, ver int
+            mutated(lambda d:d["by_intent"]["correction"].update({"verification_activity":18})), # other_tool = 20-18 = 2 < 5
+            mutated(lambda d:d["by_intent"]["correction"].update({"tool_activity":None,"verification_activity":None})), # single None in tool_activity/verification_activity cols with disclosed>0
+            mutated(lambda d:d["formal"].update({"model_check_activity":2})), # sub-k formal cell
+            mutated(lambda d:d["formal"].update({"history_only":28})), # formal residual 2 < 5
+            mutated(lambda d:d["sources"].append({"harness":"Pi","inputs":1,"sessions":1})), # sub-k source
+            mutated(lambda d:d["sources"][-1].update({"inputs":1,"sessions":1})), # sub-k Other alongside other sources
+            mutated(lambda d:d["sources"][0].update({"harness":"UnknownHarness"})), # invalid harness
+        ]
+        # Also test sub-k row residual (disclosed=30 > 0, 2 nulls, row_res=3 < 5)
+        bad_row_res=copy.deepcopy(s)
+        bad_row_res["intents"]["correction"]-=13
+        bad_row_res["intents"]["question"]+=13
+        bad_row_res["followthrough"]["response_only"]-=13
+        bad_cases.append(bad_row_res)
+        # Also test sub-k column residual (col history_only: disclosed=30 > 0, 2 nulls, col_res=3 < 5)
+        bad_col_res=copy.deepcopy(s)
+        bad_col_res["followthrough"]["history_only"]-=17
+        bad_col_res["intents"]["hypothesis"]-=17
+        bad_col_res["intents"]["question"]+=17
+        bad_cases.append(bad_col_res)
+        # Also test non-null formal sub-count when formal.inputs < min_count
+        bad_small_fm=copy.deepcopy(s_sfm)
+        bad_small_fm["formal"]["history_only"]=0
+        bad_cases.append(bad_small_fm)
+
+        for idx,bad in enumerate(bad_cases):
+            with self.subTest(idx=idx), self.assertRaises(ValueError):
+                validate_semantic(bad)
+        # Reject invalid min_count / min_sessions passed to aggregate_semantic
+        with self.assertRaises(ValueError):
+            aggregate_semantic([],{"discovered":0},min_count=4)
+        with self.assertRaises(ValueError):
+            aggregate_semantic([],{"discovered":0},min_sessions=4)

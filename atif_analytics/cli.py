@@ -63,7 +63,7 @@ def encode_github_branch(branch):
     if (not isinstance(branch, str) or not GH_BRANCH.fullmatch(branch)
             or branch.startswith(("/", "-", ".")) or branch.endswith(("/", "."))
             or ".." in branch or "//" in branch or branch.endswith(".lock")):
-        raise ValueError("invalid default branch")
+        raise ValueError("invalid GitHub branch")
     return urllib.parse.quote(branch, safe="")
 
 
@@ -78,7 +78,7 @@ def atomic(path,data):
     path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
     fd,tmp=tempfile.mkstemp(dir=path.parent)
     try:
-        with os.fdopen(fd,"w") as f:json.dump(data,f,indent=2,ensure_ascii=False);f.write("\n")
+        with os.fdopen(fd,"w") as f:json.dump(data,f,indent=2,ensure_ascii=False,allow_nan=False);f.write("\n")
         os.replace(tmp,path)
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
@@ -241,11 +241,13 @@ def refresh(config_path,limit,*,now_ns=None,_locked=False):
         else:atomic(state/"candidate-public-snapshot.json",snapshot)
         return snapshot
 
-def publish(snapshot,repo,user):
+def publish(snapshot,repo,user,branch=None):
     validate_snapshot(snapshot)
     if snapshot["inputs"]==0:raise ValueError("refusing empty public snapshot")
     if snapshot["coverage"]["pending"] or snapshot["coverage"]["failed"]:return "incomplete scan; previous snapshot retained"
     validate_github_target(repo,user)
+    if branch is not None:
+        encode_github_branch(branch)
     token=subprocess.check_output(["gh","auth","token","--user",user],text=True,timeout=GH_TIMEOUT).strip()
     env={**os.environ,"GH_TOKEN":token}
     def api(path,*args,input=None,missing=False):
@@ -257,8 +259,10 @@ def publish(snapshot,repo,user):
     if api("user").get("login")!=user:raise ValueError("GitHub identity mismatch")
     remote=api(f"repos/{repo}")
     if remote.get("owner",{}).get("login")!=user:raise ValueError("repo ownership mismatch")
+    target_branch=branch if branch is not None else remote.get("default_branch")
+    encoded_branch=encode_github_branch(target_branch)
     path=f"repos/{repo}/contents/data/public-snapshot.json"
-    old=api(path,missing=True)
+    old=api(f"{path}?ref={encoded_branch}",missing=True)
     if old is not None:
         prev=json.loads(base64.b64decode(old["content"]))
         if snapshots_substantively_equal(prev,snapshot):
@@ -266,7 +270,7 @@ def publish(snapshot,repo,user):
         # Never replace an earlier fuller corpus with an empty/accidentally incomplete scan.
         if prev.get("schema")==snapshot["schema"] and snapshot["inputs"]<prev.get("inputs",0):
             return "smaller census requires explicit review; previous snapshot retained"
-    body={"message":"Update aggregate ATIF analytics snapshot","content":base64.b64encode((json.dumps(snapshot,indent=2)+"\n").encode()).decode()}
+    body={"message":"Update aggregate ATIF analytics snapshot","content":base64.b64encode((json.dumps(snapshot,indent=2,allow_nan=False)+"\n").encode()).decode(),"branch":target_branch}
     if old is not None:body["sha"]=old["sha"]
     api(path,"--method","PUT","--input","-",input=json.dumps(body))
     return "published aggregate snapshot"
@@ -286,7 +290,7 @@ def main():
     sr=sub.add_parser("semantic-refresh",help="Run offline semantic analytics over the configured sources")
     sr.add_argument("--config",required=True);sr.add_argument("--limit",type=int,default=250);sr.add_argument("--publish",action="store_true")
     c=sub.add_parser("publish",help="Publish a validated aggregate file to the configured public repo")
-    c.add_argument("snapshot",type=Path);c.add_argument("--repo",required=True);c.add_argument("--user",required=True)
+    c.add_argument("snapshot",type=Path);c.add_argument("--repo",required=True);c.add_argument("--user",required=True);c.add_argument("--branch",default=None)
     ns=p.parse_args()
     if ns.command=="analyze":
         files=sorted(set(q for x in ns.paths for q in (x.glob("*.json") if (not x.is_symlink() and x.is_dir()) else [x])))
@@ -323,7 +327,10 @@ def main():
             paired_gate=sem_enabled and bool(sem_cfg.get("publish_paired",False))
             if ns.publish and not paired_gate:
                 pub=regular_config["publish"]
-                print(publish(s,pub["repo"],pub["user"]))
+                if pub.get("branch") is not None:
+                    print(publish(s,pub["repo"],pub["user"],branch=pub["branch"]))
+                else:
+                    print(publish(s,pub["repo"],pub["user"]))
             if sem_enabled:
                 if paired_gate and ns.publish:
                     if s["inputs"]==0 or s["coverage"]["pending"] or s["coverage"]["failed"]:
@@ -348,7 +355,11 @@ def main():
         from .review_bridge import export_review
         out,n,d=export_review(ns.config,ns.out,max(1,ns.representative),max(0,ns.diagnostic))
         print(json.dumps({"bundle":str(out),"representative":n,"diagnostic":d}))
-    else:print(publish(read_regular_json(ns.snapshot),ns.repo,ns.user))
+    else:
+        if ns.branch is not None:
+            print(publish(read_regular_json(ns.snapshot),ns.repo,ns.user,branch=ns.branch))
+        else:
+            print(publish(read_regular_json(ns.snapshot),ns.repo,ns.user))
 
 def run_semantic(config,limit,do_publish,*,now_ns=None,expected_corpus=None,public_snapshot=None):
     from .semantic_runner import complete,refresh_semantic,publish_semantic,read_ready_flow
@@ -392,7 +403,8 @@ def run_semantic(config,limit,do_publish,*,now_ns=None,expected_corpus=None,publ
                 msg="matching project aggregate unavailable; previous public snapshot retained"
                 print(msg)
                 return msg,s
-            msg=publish_semantic(s,cfg["publish"]["repo"],cfg["publish"]["user"],flow,project,public=public_snapshot)
+            pub=cfg["publish"]
+            msg=publish_semantic(s,pub["repo"],pub["user"],flow,project,public=public_snapshot,branch=pub.get("branch"))
             print(msg)
             return msg,s
     return None,s

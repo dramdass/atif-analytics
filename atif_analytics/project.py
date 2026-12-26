@@ -297,7 +297,11 @@ def refresh_projects(config,semantic,*,now_ns=None,_semantic_locked=False):
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             entries=read_regular_json(state/"semantic-cache.json")["entries"]
             rows=dedup_semantic([r for e in entries.values() for r in e.get("records",[])])
-            check=aggregate_semantic(rows,semantic["coverage"])
+            if semantic.get("schema")=="atif-analytics/semantic-v3":
+                priv=semantic.get("privacy",{})
+                check=aggregate_semantic(rows,semantic["coverage"],min_count=priv.get("min_count",5),min_sessions=priv.get("min_sessions",5))
+            else:
+                check=aggregate_semantic(rows,semantic["coverage"])
             if semantic_digest(check)!=semantic_digest(semantic):raise ValueError("project cache and semantic snapshot differ")
             selected={r["id"]:r for r in rows}
             identity=hashlib.sha256(json.dumps([PROJECT_CACHE,options["public"]],sort_keys=True).encode()).hexdigest()
