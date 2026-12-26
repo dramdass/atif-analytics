@@ -1,29 +1,29 @@
 {
   "schema": "atif-analytics/v1",
   "classifier": "local-rules-v1",
-  "generated_at": "2026-12-26T16:45:19Z",
-  "inputs": 14878,
+  "generated_at": "2026-12-26T18:15:49Z",
+  "inputs": 14887,
   "sessions": 381,
   "first_date": "2026-03-31",
   "last_date": "2026-12-26",
   "topics": {
     "inference": 2591,
-    "agents": 2806,
-    "world": 751,
+    "agents": 2807,
+    "world": 755,
     "cloud": 451,
     "writing": 585,
     "mixed": 282,
-    "unknown": 7412
+    "unknown": 7416
   },
   "steering": {
     "correction": 954,
     "direction": 1506,
-    "evidence": 635,
+    "evidence": 637,
     "hypothesis": 287
   },
   "strict_controls": {
-    "inputs": 81,
-    "sessions": 41
+    "inputs": 83,
+    "sessions": 42
   },
   "sources": [
     {
@@ -48,13 +48,13 @@
     },
     {
       "harness": "Antigravity",
-      "inputs": 218,
+      "inputs": 227,
       "sessions": 9
     }
   ],
   "coverage": {
-    "discovered": 317,
-    "processed": 315,
+    "discovered": 328,
+    "processed": 326,
     "failed": 0,
     "skipped": 2,
     "pending": 0
