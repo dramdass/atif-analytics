@@ -1,13 +1,24 @@
 """Incremental local semantic scan and atomic paired aggregate publication."""
 import base64,contextlib,fcntl,hashlib,importlib.metadata,importlib.util,json,os,re,subprocess,time
 from pathlib import Path
-from .cli import atomic,encode_github_branch,expand_sources,file_fingerprint,validate_github_target
+from .cli import GH_TIMEOUT,atomic,encode_github_branch,expand_sources,file_fingerprint,snapshots_substantively_equal,validate_github_target
 from .adapters import trajectories
+from .core import validate_snapshot
 from .flow import SCHEMA as FLOW_SCHEMA, aggregate_flow, validate_flow
 from .safe_io import DEFAULT_MAX_FILE_BYTES,ensure_private_dir,open_lock_file,read_regular_json
 from .semantic import CLASSIFIER,EmbedClient,ResidualClient,analyze_run,aggregate_semantic,validate_semantic,dedup_semantic,compile_private_aliases
 
 CACHE_CONTRACT="flow-cache-v2"
+MAX_WORKER_RESPAWNS=3
+
+
+def _worker_dead(client):
+    if client is None:return True
+    alive=getattr(client,"alive",None)
+    if alive is not None:return not alive
+    child=getattr(client,"child",None)
+    if child is not None:return child.poll() is not None
+    return False
 
 def cache_identity(options):
     """Private cache fingerprint: config + model/algorithm + shared converter."""
@@ -76,13 +87,33 @@ def refresh_semantic(config_path,limit=250,*,now_ns=None,_locked=False):
         def envelope(entries):
             return {"classifier":CLASSIFIER,"cache_identity":identity,"contract":CACHE_CONTRACT,"entries":entries}
         model=None; residual=None;used=0;jobs=0
+        embed_respawns=0;residual_respawns=0
+        ro=options.get("residual",{})
+        residual_enabled=bool(ro.get("enabled"))
+        worker_exhausted=False
         try:
             if work:
                 model=EmbedClient(options["python"])
-                ro=options.get("residual",{})
-                if ro.get("enabled"):residual=ResidualClient(ro["python"],ro["model_path"])
+                if residual_enabled:residual=ResidualClient(ro["python"],ro["model_path"])
             for p,fmt,h,key,fp in work:
                 if jobs>=limit or (jobs and used+fp[1]>int(options.get("max_batch_bytes",750000000))):break
+                if worker_exhausted:break
+                if _worker_dead(model):
+                    if embed_respawns>=MAX_WORKER_RESPAWNS:
+                        worker_exhausted=True;break
+                    if model is not None:model.close()
+                    try:model=EmbedClient(options["python"])
+                    except Exception:
+                        model=None;worker_exhausted=True;break
+                    embed_respawns+=1
+                if residual_enabled and _worker_dead(residual):
+                    if residual_respawns>=MAX_WORKER_RESPAWNS:
+                        worker_exhausted=True;break
+                    if residual is not None:residual.close()
+                    try:residual=ResidualClient(ro["python"],ro["model_path"])
+                    except Exception:
+                        residual=None;worker_exhausted=True;break
+                    residual_respawns+=1
                 try:
                     records=[r for obj in trajectories(p,fmt,max_bytes=max_bytes) if (r:=analyze_run(obj,h,model,residual,private_aliases=compiled))]
                     if file_fingerprint(p)!=fp:raise ValueError("source changed during scan")
@@ -146,11 +177,11 @@ def read_ready_flow(state,semantic):
     try:return validate_flow(v,semantic)
     except ValueError:return None
 
-def publish_semantic(snapshot,repo,user,flow=None,project=None):
-    """Commit both complete matching snapshots atomically to a fixed branch.
+def publish_semantic(snapshot,repo,user,flow=None,project=None,public=None):
+    """Commit all complete matching snapshots atomically to a fixed branch.
 
-    Git data API builds one tree/commit with both files, then fast-forwards
-    the ref without force. A conflict leaves the published pair unchanged.
+    Git data API builds one tree/commit with all files, then fast-forwards
+    the ref without force. A conflict leaves the published set unchanged.
     """
     validate_semantic(snapshot)
     if not complete(snapshot):return "incomplete semantic scan; public snapshot retained"
@@ -159,11 +190,17 @@ def publish_semantic(snapshot,repo,user,flow=None,project=None):
     if project is not None:
         from .project import validate_project_snapshot
         validate_project_snapshot(project,snapshot)
+    if public is not None:
+        validate_snapshot(public)
+        if public["inputs"]==0 or public["coverage"]["pending"] or public["coverage"]["failed"]:
+            return "incomplete scan; previous snapshot retained"
+        if (public["inputs"],public["sessions"])!=(snapshot["inputs"],snapshot["sessions"]):
+            return "lexical and semantic corpus differ; previous public snapshots retained"
     validate_github_target(repo,user)
-    token=subprocess.check_output(["gh","auth","token","--user",user],text=True).strip()
+    token=subprocess.check_output(["gh","auth","token","--user",user],text=True,timeout=GH_TIMEOUT).strip()
     env={**os.environ,"GH_TOKEN":token}
     def api(path,*args,input=None,missing=False):
-        result=subprocess.run(["gh","api",path,*args],input=json.dumps(input) if input is not None else None,text=True,capture_output=True,env=env)
+        result=subprocess.run(["gh","api",path,*args],input=json.dumps(input) if input is not None else None,text=True,capture_output=True,env=env,timeout=GH_TIMEOUT)
         if result.returncode:
             if missing and "HTTP 404" in result.stderr:return None
             raise RuntimeError("paired aggregate GitHub API operation failed")
@@ -179,6 +216,7 @@ def publish_semantic(snapshot,repo,user,flow=None,project=None):
     commit=api(f"repos/{repo}/git/commits/{head}")
     folders={"data/semantic-snapshot.json":snapshot,"data/flow-snapshot.json":flow}
     if project is not None:folders["data/project-snapshot.json"]=project
+    if public is not None:folders["data/public-snapshot.json"]=public
     # Existing named-project companions must never silently become stale.
     if project is None and api(f"repos/{repo}/contents/data/project-snapshot.json?ref={head}",missing=True):
         return "matching project aggregate required; previous public snapshots retained"
@@ -188,20 +226,25 @@ def publish_semantic(snapshot,repo,user,flow=None,project=None):
         if old:prev[name]=json.loads(base64.b64decode(old["content"]))
     old_sem=prev.get("data/semantic-snapshot.json",{})
     if old_sem.get("inputs",0)>snapshot["inputs"]:return "smaller corpus; public snapshot retained"
+    if public is not None and "data/public-snapshot.json" in prev:
+        old_pub=prev["data/public-snapshot.json"]
+        if old_pub.get("schema")==public["schema"] and public["inputs"]<old_pub.get("inputs",0):
+            return "smaller corpus; public snapshot retained"
     if project is not None and "data/project-snapshot.json" in prev:
         from .project import public_project_update_safe
         if not public_project_update_safe(prev["data/project-snapshot.json"],project):
             return "project count change below privacy threshold; public companion retained"
 
-    def stable(obj):return {k:v for k,v in obj.items() if k!="generated_at"}
-    if all(name in prev and stable(prev[name])==stable(value) for name,value in folders.items()):return "paired aggregate unchanged"
+    if all(name in prev and snapshots_substantively_equal(prev[name],value) for name,value in folders.items()):
+        return "aggregate unchanged; public snapshot retained"
     tree=[]
     for name,value in folders.items():
         content=base64.b64encode((json.dumps(value,indent=2)+"\n").encode()).decode()
         blob=api(f"repos/{repo}/git/blobs","--method","POST","--input","-",input={"content":content,"encoding":"base64"})
         tree.append({"path":name,"mode":"100644","type":"blob","sha":blob["sha"]})
     new_tree=api(f"repos/{repo}/git/trees","--method","POST","--input","-",input={"base_tree":commit["tree"]["sha"],"tree":tree})
-    new_commit=api(f"repos/{repo}/git/commits","--method","POST","--input","-",input={"message":"Refresh matched semantic and conversation flow aggregates","tree":new_tree["sha"],"parents":[head]})
+    message="Refresh matched ATIF analytics aggregates" if public is not None else "Refresh matched semantic and conversation flow aggregates"
+    new_commit=api(f"repos/{repo}/git/commits","--method","POST","--input","-",input={"message":message,"tree":new_tree["sha"],"parents":[head]})
     # Avoid knowingly updating a changed remote ref; the service also rejects
     # non-fast-forward changes if another writer wins after this check.
     if api(ref_path)["object"]["sha"]!=head:return "public branch changed; paired aggregate retained"

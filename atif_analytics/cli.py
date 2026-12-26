@@ -1,5 +1,5 @@
 """Aggregate-only CLI, incremental cache, and explicit public JSON publisher."""
-import argparse, base64, errno, fcntl, glob, hashlib, json, math, os, re, stat, subprocess, sys, tempfile, time, urllib.parse
+import argparse, base64, contextlib, errno, fcntl, glob, hashlib, json, math, os, re, stat, subprocess, sys, tempfile, time, urllib.parse
 from pathlib import Path
 
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
@@ -20,6 +20,33 @@ from .safe_io import (
 GH_USER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 GH_REPO_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 GH_BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,255}$")
+GH_TIMEOUT = 60
+
+
+def snapshots_substantively_equal(prev, cur):
+    """Compare public snapshots ignoring timestamps, digests, and zero-input coverage churn."""
+    if not isinstance(prev, dict) or not isinstance(cur, dict):
+        return False
+    pc = prev.get("coverage")
+    cc = cur.get("coverage")
+    ignore_processed = (
+        isinstance(pc, dict) and isinstance(cc, dict)
+        and type(pc.get("failed")) is int and pc.get("failed") == 0
+        and type(pc.get("pending")) is int and pc.get("pending") == 0
+        and type(cc.get("failed")) is int and cc.get("failed") == 0
+        and type(cc.get("pending")) is int and cc.get("pending") == 0
+    )
+    def _normalize(obj):
+        out = {}
+        for k, v in obj.items():
+            if k in ("generated_at", "snapshot_digest", "semantic_digest"):
+                continue
+            if k == "coverage" and ignore_processed and isinstance(v, dict):
+                out[k] = {ck: cv for ck, cv in v.items() if ck not in ("discovered", "processed")}
+            else:
+                out[k] = v
+        return out
+    return _normalize(prev) == _normalize(cur)
 
 
 def validate_github_target(repo, user):
@@ -149,12 +176,14 @@ def file_fingerprint(p):
     return [latest_mtime,size,hashlib.sha256(json.dumps(rows,separators=(",",":")).encode()).hexdigest()]
 
 
-def refresh(config_path,limit,*,now_ns=None):
+def refresh(config_path,limit,*,now_ns=None,_locked=False):
     cfg=read_regular_json(Path(config_path).expanduser(),follow_symlinks=True)
     state=ensure_private_dir(Path(cfg["state_dir"]).expanduser())
     scan_now=time.time_ns() if now_ns is None else now_ns
-    with open_lock_file(state/"refresh.lock") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    lock_ctx=contextlib.nullcontext() if _locked else open_lock_file(state/"refresh.lock")
+    with lock_ctx as lock:
+        if lock is not None:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         cache_path=state/"cache.json"; old=read_regular_json(cache_path) if cache_path.exists() else {}
         if old.get("version")!=2:old={"version":2,"entries":{}}
         cache=old["entries"]
@@ -217,21 +246,28 @@ def publish(snapshot,repo,user):
     if snapshot["inputs"]==0:raise ValueError("refusing empty public snapshot")
     if snapshot["coverage"]["pending"] or snapshot["coverage"]["failed"]:return "incomplete scan; previous snapshot retained"
     validate_github_target(repo,user)
-    token=subprocess.check_output(["gh","auth","token","--user",user],text=True).strip()
+    token=subprocess.check_output(["gh","auth","token","--user",user],text=True,timeout=GH_TIMEOUT).strip()
     env={**os.environ,"GH_TOKEN":token}
-    def api(path,*args,input=None):
-        r=subprocess.run(["gh","api",path,*args],input=input,text=True,capture_output=True,env=env)
-        if r.returncode:raise RuntimeError("GitHub API request failed; verify selected account and existing public data file")
+    def api(path,*args,input=None,missing=False):
+        r=subprocess.run(["gh","api",path,*args],input=input,text=True,capture_output=True,env=env,timeout=GH_TIMEOUT)
+        if r.returncode:
+            if missing and "HTTP 404" in r.stderr:return None
+            raise RuntimeError("GitHub API request failed; verify selected account and existing public data file")
         return json.loads(r.stdout)
     if api("user").get("login")!=user:raise ValueError("GitHub identity mismatch")
+    remote=api(f"repos/{repo}")
+    if remote.get("owner",{}).get("login")!=user:raise ValueError("repo ownership mismatch")
     path=f"repos/{repo}/contents/data/public-snapshot.json"
-    old=api(path); prev=json.loads(base64.b64decode(old["content"]))
-    if {k:v for k,v in prev.items() if k!="generated_at"}=={k:v for k,v in snapshot.items() if k!="generated_at"}:
-        return "unchanged"
-    # Never replace an earlier fuller corpus with an empty/accidentally incomplete scan.
-    if prev.get("schema")==snapshot["schema"] and snapshot["inputs"]<prev.get("inputs",0) :
-        return "smaller census requires explicit review; previous snapshot retained"
-    body={"message":"Update aggregate ATIF analytics snapshot","sha":old["sha"],"content":base64.b64encode((json.dumps(snapshot,indent=2)+"\n").encode()).decode()}
+    old=api(path,missing=True)
+    if old is not None:
+        prev=json.loads(base64.b64decode(old["content"]))
+        if snapshots_substantively_equal(prev,snapshot):
+            return "aggregate unchanged; public snapshot retained"
+        # Never replace an earlier fuller corpus with an empty/accidentally incomplete scan.
+        if prev.get("schema")==snapshot["schema"] and snapshot["inputs"]<prev.get("inputs",0):
+            return "smaller census requires explicit review; previous snapshot retained"
+    body={"message":"Update aggregate ATIF analytics snapshot","content":base64.b64encode((json.dumps(snapshot,indent=2)+"\n").encode()).decode()}
+    if old is not None:body["sha"]=old["sha"]
     api(path,"--method","PUT","--input","-",input=json.dumps(body))
     return "published aggregate snapshot"
 
@@ -276,30 +312,37 @@ def main():
         print(json.dumps(report,indent=2))
     elif ns.command=="refresh":
         regular_config=read_regular_json(Path(ns.config).expanduser(),follow_symlinks=True)
-        scan_now=time.time_ns()
-        s=refresh(ns.config,max(1,ns.limit),now_ns=scan_now)
-        print(json.dumps({"inputs":s["inputs"],"sessions":s["sessions"],"coverage":s["coverage"]}))
-        sem_cfg=regular_config.get("semantic",{})
-        sem_enabled=bool(sem_cfg.get("enabled"))
-        paired_gate=sem_enabled and bool(sem_cfg.get("publish_paired",False))
-        if ns.publish and not paired_gate:
-            pub=regular_config["publish"]
-            print(publish(s,pub["repo"],pub["user"]))
-        if sem_enabled:
-            if paired_gate and ns.publish:
-                if s["inputs"]==0 or s["coverage"]["pending"] or s["coverage"]["failed"]:
-                    run_semantic(ns.config,ns.limit,False,now_ns=scan_now)
-                    print("incomplete scan; previous snapshot retained")
-                else:
-                    sem_status,sem=run_semantic(ns.config,ns.limit,True,now_ns=scan_now,expected_corpus=(s["inputs"],s["sessions"]))
-                    if (sem_status in ("published paired semantic and flow aggregates","paired aggregate unchanged")
-                        and isinstance(sem,dict) and s["inputs"]==sem.get("inputs") and s["sessions"]==sem.get("sessions")):
-                        pub=regular_config["publish"]
-                        print(publish(s,pub["repo"],pub["user"]))
+        state=ensure_private_dir(Path(regular_config["state_dir"]).expanduser())
+        with open_lock_file(state/"refresh.lock") as refresh_lock:
+            fcntl.flock(refresh_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            scan_now=time.time_ns()
+            s=refresh(ns.config,max(1,ns.limit),now_ns=scan_now,_locked=True)
+            print(json.dumps({"inputs":s["inputs"],"sessions":s["sessions"],"coverage":s["coverage"]}))
+            sem_cfg=regular_config.get("semantic",{})
+            sem_enabled=bool(sem_cfg.get("enabled"))
+            paired_gate=sem_enabled and bool(sem_cfg.get("publish_paired",False))
+            if ns.publish and not paired_gate:
+                pub=regular_config["publish"]
+                print(publish(s,pub["repo"],pub["user"]))
+            if sem_enabled:
+                if paired_gate and ns.publish:
+                    if s["inputs"]==0 or s["coverage"]["pending"] or s["coverage"]["failed"]:
+                        run_semantic(ns.config,ns.limit,False,now_ns=scan_now)
+                        print("incomplete scan; previous snapshot retained")
                     else:
-                        print("paired semantic snapshot not ready; public snapshot retained")
-            else:
-                run_semantic(ns.config,ns.limit,ns.publish,now_ns=scan_now)
+                        sem_status,sem=run_semantic(
+                            ns.config,ns.limit,True,
+                            now_ns=scan_now,
+                            expected_corpus=(s["inputs"],s["sessions"]),
+                            public_snapshot=s,
+                        )
+                        if not (
+                            sem_status in ("published paired semantic and flow aggregates","aggregate unchanged; public snapshot retained")
+                            and isinstance(sem,dict) and s["inputs"]==sem.get("inputs") and s["sessions"]==sem.get("sessions")
+                        ):
+                            print("paired semantic snapshot not ready; public snapshot retained")
+                else:
+                    run_semantic(ns.config,ns.limit,ns.publish,now_ns=scan_now)
     elif ns.command=="semantic-refresh":run_semantic(ns.config,ns.limit,ns.publish)
     elif ns.command=="review-bundle":
         from .review_bridge import export_review
@@ -307,7 +350,7 @@ def main():
         print(json.dumps({"bundle":str(out),"representative":n,"diagnostic":d}))
     else:print(publish(read_regular_json(ns.snapshot),ns.repo,ns.user))
 
-def run_semantic(config,limit,do_publish,*,now_ns=None,expected_corpus=None):
+def run_semantic(config,limit,do_publish,*,now_ns=None,expected_corpus=None,public_snapshot=None):
     from .semantic_runner import complete,refresh_semantic,publish_semantic,read_ready_flow
     cfg=read_regular_json(Path(config).expanduser(),follow_symlinks=True)
     state=ensure_private_dir(Path(cfg["state_dir"]).expanduser())
@@ -328,28 +371,28 @@ def run_semantic(config,limit,do_publish,*,now_ns=None,expected_corpus=None):
                 print(msg)
                 return msg,s
             print(json.dumps({"project_inputs":sum(p["inputs"] for p in project["projects"]),"project_groups":len(project["projects"])}))
-    if do_publish:
-        if not cfg.get("semantic",{}).get("publish_paired",False):
-            msg="paired publication disabled; enable after reviewing the complete local snapshot"
+        if do_publish:
+            if not cfg.get("semantic",{}).get("publish_paired",False):
+                msg="paired publication disabled; enable after reviewing the complete local snapshot"
+                print(msg)
+                return msg,s
+            if not complete(s):
+                msg="incomplete semantic scan; public snapshot retained"
+                print(msg)
+                return msg,s
+            if expected_corpus is not None and (s["inputs"],s["sessions"])!=expected_corpus:
+                msg="lexical and semantic corpus differ; previous public snapshots retained"
+                print(msg)
+                return msg,s
+            if flow is None:
+                msg="matching flow snapshot unavailable; public snapshot retained"
+                print(msg)
+                return msg,s
+            if project_enabled and project is None:
+                msg="matching project aggregate unavailable; previous public snapshot retained"
+                print(msg)
+                return msg,s
+            msg=publish_semantic(s,cfg["publish"]["repo"],cfg["publish"]["user"],flow,project,public=public_snapshot)
             print(msg)
             return msg,s
-        if not complete(s):
-            msg="incomplete semantic scan; public snapshot retained"
-            print(msg)
-            return msg,s
-        if expected_corpus is not None and (s["inputs"],s["sessions"])!=expected_corpus:
-            msg="lexical and semantic corpus differ; previous public snapshots retained"
-            print(msg)
-            return msg,s
-        if flow is None:
-            msg="matching flow snapshot unavailable; public snapshot retained"
-            print(msg)
-            return msg,s
-        if project_enabled and project is None:
-            msg="matching project aggregate unavailable; previous public snapshot retained"
-            print(msg)
-            return msg,s
-        msg=publish_semantic(s,cfg["publish"]["repo"],cfg["publish"]["user"],flow,project)
-        print(msg)
-        return msg,s
     return None,s

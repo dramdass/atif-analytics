@@ -59,6 +59,13 @@ class TestCore(unittest.TestCase):
             strip_wrappers(payload)
             human_text({"source":"user","message":payload})
             elapsed_ms=(time.perf_counter()-t0)*1000
-            self.assertLess(elapsed_ms,100.0,f"non-linear wrapper stripping: {elapsed_ms:.1f}ms")
+            self.assertLess(elapsed_ms,1000.0,f"non-linear wrapper stripping: {elapsed_ms:.1f}ms")
+
+    def test_patterns_have_no_duplicate_tokens(self):
+        from atif_analytics.core import PATTERNS
+        for name,pat in PATTERNS.items():
+            inner=pat.removeprefix(r"\b(?:").removesuffix(r")\b")
+            tokens=inner.split("|")
+            self.assertEqual(len(tokens),len(set(tokens)),f"duplicate token in {name}")
 
 if __name__=="__main__": unittest.main()

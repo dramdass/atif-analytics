@@ -30,8 +30,15 @@ def main():
             groups[name]=(labels,vectors.reshape(len(labels),-1,vectors.shape[-1]))
         proto.write(json.dumps({"ready":True},allow_nan=False)+"\n");proto.flush()
         for line in sys.stdin:
+            req_id=None
             try:
-                texts=json.loads(line)
+                req=json.loads(line)
+                if not isinstance(req,dict):
+                    raise ValueError("invalid embedding request")
+                req_id=req.get("req_id")
+                if type(req_id) is not int or req_id<1:
+                    raise ValueError("invalid req_id")
+                texts=req.get("texts")
                 if not isinstance(texts,list) or not all(isinstance(t,str) for t in texts):
                     raise ValueError("invalid embedding batch")
                 vec=model.encode(texts,batch_size=48,normalize_embeddings=True,show_progress_bar=False)
@@ -42,9 +49,9 @@ def main():
                     for i,ss in enumerate(sims):
                         order=np.argsort(ss)[::-1]
                         out[i][name]=[labels[order[0]],float(ss[order[0]]),float(ss[order[0]]-ss[order[1]])]
-                proto.write(json.dumps(out,allow_nan=False)+"\n");proto.flush()
+                proto.write(json.dumps({"req_id":req_id,"result":out},allow_nan=False)+"\n");proto.flush()
             except Exception:
-                proto.write(json.dumps({"error":"embedding failed"},allow_nan=False)+"\n");proto.flush()
+                proto.write(json.dumps({"req_id":req_id,"error":"embedding failed"},allow_nan=False)+"\n");proto.flush()
     finally:
         proto.close()
 if __name__=="__main__":main()

@@ -83,26 +83,43 @@ def _safe_split(a,b,k):
 def aggregate_projects(records,semantic,k=5,allowed_ids=None):
     if type(k)is not int or k<5:raise ValueError("minimum five distinct sessions required")
     counts=defaultdict(Counter);sessions=defaultdict(set);bins=defaultdict(lambda:defaultdict(set));seen=set();inputs=0
+    sid_slugs=defaultdict(set);sid_item_parts=[];total_i=total_o=total_v=0
     for r in records:
         sid=r["id"]
         if not isinstance(sid,str) or sid in seen:raise ValueError("duplicate record")
         seen.add(sid)
         for slug,method,intent,action in r["items"]:
             inputs+=1
+            if intent not in MOVES or action not in ACTIONS:
+                raise ValueError("invalid project label")
+            partition="nonintervention" if intent not in INTERVENTION_INTENTS else ("unobserved" if action=="not_observable" else "verified" if action=="verification_like" else "other_observed")
+            if intent in INTERVENTION_INTENTS:
+                total_i+=1
+                if action!="not_observable":total_o+=1
+                if action=="verification_like":total_v+=1
             if slug is None:
                 if method is not None:raise ValueError("invalid unassigned item")
+                sid_slugs[sid].add(None)
+                sid_item_parts.append((sid,None,partition))
                 continue
-            if not ID.fullmatch(slug) or method not in ("direct","workspace") or intent not in MOVES or action not in ACTIONS:
+            if not ID.fullmatch(slug) or method not in ("direct","workspace"):
                 raise ValueError("invalid project label")
+            sid_slugs[sid].add(slug)
+            sid_item_parts.append((sid,slug,partition))
             c=counts[slug];c["inputs"]+=1;c[method]+=1;sessions[slug].add(sid)
             bins[slug][method].add(sid)
-            partition="nonintervention" if intent not in INTERVENTION_INTENTS else ("unobserved" if action=="not_observable" else "verified" if action=="verification_like" else "other_observed")
             bins[slug][partition].add(sid)
             if intent in INTERVENTION_INTENTS:
                 c["interventions"]+=1
                 if action!="not_observable":c["observable"]+=1
                 if action=="verification_like":c["verification_like"]+=1
     if inputs!=semantic["inputs"] or len(seen)!=semantic["sessions"]:raise ValueError("project and semantic populations differ")
+    if "intents" in semantic and "followthrough" in semantic:
+        sem_i=sum(semantic["intents"][m] for m in INTERVENTION_INTENTS)
+        sem_o=sum(semantic["followthrough"][m] for m in ("tool_activity","response_only","no_response"))
+        sem_v=semantic["followthrough"]["verification_activity"]
+        if (total_i,total_o,total_v)!=(sem_i,sem_o,sem_v):
+            raise ValueError("project and semantic populations differ")
     public=[]
     for slug,c in counts.items():
         n=c["inputs"];ns=len(sessions[slug])
@@ -114,6 +131,41 @@ def aggregate_projects(records,semantic,k=5,allowed_ids=None):
         # has at least k inputs, or is zero. No complementary rare counts.
         if any(0<x<k for x in (n-i,i-o,o-v,v)) or any(0<len(bins[slug][b])<k for b in ("nonintervention","unobserved","other_observed","verified")):i=o=v=None
         public.append({"id":slug,"inputs":n,"sessions":ns,"direct_inputs":direct,"workspace_inputs":workspace,"interventions":i,"observable":o,"verification_like":v})
+    # Complementary suppression on the unattributed pool: prevent small
+    # unattributed_inputs or <k distinct unattributed sessions when projects
+    # are disclosed.
+    while public:
+        disclosed_ids={r["id"] for r in public}
+        unattr_inputs=inputs-sum(r["inputs"] for r in public)
+        unattr_sessions=sum(1 for slugs in sid_slugs.values() if any(sl not in disclosed_ids for sl in slugs))
+        if unattr_inputs==0 or (unattr_inputs>=k and unattr_sessions>=k):
+            break
+        victim=min(public,key=lambda r:(r["inputs"],r["sessions"],r["id"]))
+        public.remove(victim)
+    # Cross-snapshot residual suppression on disclosed (interventions,
+    # observable, verification_like): subtracting disclosed project rows from
+    # semantic totals must never isolate 1..k-1 residual counts or sessions.
+    while True:
+        disclosed_iov=[r for r in public if r["interventions"] is not None]
+        if not disclosed_iov:break
+        disclosed_iov_ids={r["id"] for r in disclosed_iov}
+        res_in=inputs-sum(r["inputs"] for r in disclosed_iov)
+        res_i=total_i-sum(r["interventions"] for r in disclosed_iov)
+        res_o=total_o-sum(r["observable"] for r in disclosed_iov)
+        res_v=total_v-sum(r["verification_like"] for r in disclosed_iov)
+        res_counts=(res_i,res_o,res_v,res_i-res_o,res_o-res_v,res_in-res_i)
+        res_parts=defaultdict(set)
+        for sid,slug,part in sid_item_parts:
+            if slug not in disclosed_iov_ids:
+                res_parts[part].add(sid)
+        res_i_sess=res_parts["unobserved"]|res_parts["other_observed"]|res_parts["verified"]
+        res_o_sess=res_parts["other_observed"]|res_parts["verified"]
+        res_v_sess=res_parts["verified"]
+        res_sess=(len(res_i_sess),len(res_o_sess),len(res_v_sess),len(res_parts["unobserved"]),len(res_parts["other_observed"]),len(res_parts["nonintervention"]))
+        if all(x==0 or x>=k for x in res_counts) and all(x==0 or x>=k for x in res_sess):
+            break
+        victim=min(disclosed_iov,key=lambda r:(r["interventions"],r["inputs"],r["id"]))
+        victim["interventions"]=victim["observable"]=victim["verification_like"]=None
     public.sort(key=lambda r:(-r["inputs"],r["id"]))
     result={"schema":SCHEMA,"classifier":semantic["classifier"],"generated_at":semantic["generated_at"],"inputs":inputs,"sessions":len(seen),"coverage":semantic["coverage"],"privacy":{"min_sessions":k,"partition_support":PARTITION_POLICY},"semantic_digest":semantic_digest(semantic),"projects":public,"unattributed_inputs":inputs-sum(r["inputs"] for r in public)}
     result["snapshot_digest"]=snapshot_digest(result)
@@ -144,9 +196,22 @@ def validate_project_snapshot(s,semantic=None,*,allow_legacy=False):
         i,o,v=r["interventions"],r["observable"],r["verification_like"]
         req((i is None and o is None and v is None) or (all(count(x) for x in (i,o,v)) and 0<=v<=o<=i<=n and all(x==0 or x>=k for x in (n-i,i-o,o-v,v))))
     req(sum(r["inputs"] for r in s["projects"])+s["unattributed_inputs"]==s["inputs"])
+    req(s["unattributed_inputs"]==0 or s["unattributed_inputs"]>=k or (not s["projects"] and s["unattributed_inputs"]==s["inputs"]))
     req(isinstance(s["semantic_digest"],str) and re.fullmatch(r"[0-9a-f]{64}",s["semantic_digest"]))
     if semantic is not None:
-        req(all(s[k]==semantic[k] for k in ("classifier","generated_at","inputs","sessions","coverage")) and s["semantic_digest"]==semantic_digest(semantic))
+        req(all(s[key]==semantic[key] for key in ("classifier","generated_at","inputs","sessions","coverage")) and s["semantic_digest"]==semantic_digest(semantic))
+        if "intents" in semantic and "followthrough" in semantic:
+            disclosed=[r for r in s["projects"] if r["interventions"] is not None]
+            if disclosed:
+                sem_i=sum(semantic["intents"][m] for m in INTERVENTION_INTENTS)
+                sem_o=sum(semantic["followthrough"][m] for m in ("tool_activity","response_only","no_response"))
+                sem_v=semantic["followthrough"]["verification_activity"]
+                res_in=s["inputs"]-sum(r["inputs"] for r in disclosed)
+                res_i=sem_i-sum(r["interventions"] for r in disclosed)
+                res_o=sem_o-sum(r["observable"] for r in disclosed)
+                res_v=sem_v-sum(r["verification_like"] for r in disclosed)
+                req(0<=res_v<=res_o<=res_i<=res_in)
+                req(all(x==0 or x>=k for x in (res_i,res_o,res_v,res_i-res_o,res_o-res_v,res_in-res_i)))
     req(s["snapshot_digest"]==snapshot_digest(s))
     return s
 
@@ -329,6 +394,12 @@ def public_project_update_safe(previous,current):
     """
     if current["privacy"]["min_sessions"]<previous["privacy"]["min_sessions"]:return False
     k=max(previous["privacy"]["min_sessions"],current["privacy"]["min_sessions"])
+    for field in ("unattributed_inputs","inputs","sessions"):
+        a,b=previous.get(field),current.get(field)
+        if (a is None)!=(b is None):return False
+        if a is not None:
+            if type(a) is not int or type(b) is not int:return False
+            if 0<abs(b-a)<k:return False
     before={r["id"]:r for r in previous["projects"]}
     after={r["id"]:r for r in current["projects"]}
     if set(before)!=set(after):return False
@@ -336,13 +407,15 @@ def public_project_update_safe(previous,current):
         new=after[slug]
         if old==new:continue
         # A policy upgrade may withhold formerly disclosed cells without
-        # releasing any new numbers. That is redaction, not a fresh count.
+        # releasing any new numbers or changing row counts. That is pure
+        # redaction, not a fresh count.
         if all(new[field]==old[field] or (field not in {"id","inputs","sessions"} and new[field] is None)
                for field in ROW_FIELDS):continue
         if abs(new["sessions"]-old["sessions"])<k:return False
         for field in ROW_FIELDS-{"id"}:
             a,b=old[field],new[field]
             if a is None and type(b)is int:return False # new disclosures require review
+            if type(a)is int and b is None:return False # int->None on changed row leaks 1..k-1 arrival
             if type(a)is int and type(b)is int and a!=b and abs(a-b)<k:return False
         for hi,lo in (("inputs","interventions"),("interventions","observable"),("observable","verification_like")):
             if all(type(r[f])is int for r in (old,new) for f in (hi,lo)):

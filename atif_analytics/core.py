@@ -11,7 +11,7 @@ PATTERNS = {
     "inference": r"\b(?:inference|serving|vllm|sglang|tgi|gpu|cuda|kv.cache|prefill|decode|throughput|latency|modelplane|tensor.parallel|quantiz\w+|batching|accelerator|checkpoint.serving)\b",
     "agents": r"\b(?:agent\w*|harness\w*|eval\w*|verifier|benchmark\w*|atif|harbor|trajectory|rollout|reward|post.training|fine.tun\w+|sft|grpo|rlhf|tool.call|task.router|orchestrat\w+)\b",
     "world": r"\b(?:world.model\w*|memory|episodic|spatial|planning.agent|game\w*|arc.agi|spelke|object.permanence|environment.rollout|state.transition|belief.state|sensorimotor|latent.dynamics)\b",
-    "cloud": r"\b(?:kubernetes|crossplane|cloud|iam|networking|terraform|control.plane|identity|rbac|security|k8s|infrastructure|terraform|reconcile)\b",
+    "cloud": r"\b(?:kubernetes|crossplane|cloud|iam|networking|terraform|control.plane|identity|rbac|security|k8s|infrastructure|reconcile)\b",
     "writing": r"\b(?:blog|article|resume|résumé|interview|career|recruiter|portfolio|consulting|website|poem|restaurant|travel|vacation|family|product.design|copywriting)\b",
 }
 RE = {k: re.compile(v, re.I) for k, v in PATTERNS.items()}

@@ -8,10 +8,15 @@ import stat
 from pathlib import Path
 
 DEFAULT_MAX_FILE_BYTES = 150_000_000
-_BASE_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_BASE_FLAGS = os.O_RDONLY | _NONBLOCK
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW
 _CHUNK_BYTES = 65_536
+
+
+def _reject_json_constant(value):
+    raise ValueError(f"invalid JSON constant: {value}")
 
 
 def open_regular_fd(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES, follow_symlinks=False, check_file_size=True):
@@ -60,7 +65,10 @@ def read_regular_text(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES, encoding="utf-8
 
 
 def read_regular_json(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES, follow_symlinks=False):
-    return json.loads(read_regular_text(path, max_bytes=max_bytes, follow_symlinks=follow_symlinks))
+    return json.loads(
+        read_regular_text(path, max_bytes=max_bytes, follow_symlinks=follow_symlinks),
+        parse_constant=_reject_json_constant,
+    )
 
 
 def read_regular_lines_prefix(path, max_lines, *, max_bytes=DEFAULT_MAX_FILE_BYTES, encoding="utf-8", check_file_size=True):
@@ -109,12 +117,13 @@ def ensure_private_dir(path):
 
 
 def open_lock_file(path):
-    """Open a private regular lock file with mode 0o600 and O_NOFOLLOW."""
-    fd = os.open(os.fspath(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | _NOFOLLOW, 0o600)
+    """Open a private regular lock file with mode 0o600, O_NOFOLLOW, and O_NONBLOCK."""
+    fd = os.open(os.fspath(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | _NOFOLLOW | _NONBLOCK, 0o600)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise OSError(errno.EINVAL, "lock path is not a regular file", os.fspath(path))
+        os.fchmod(fd, 0o600)
     except BaseException:
         os.close(fd)
         raise
@@ -144,7 +153,7 @@ def has_symlink_under(path, base):
     try:
         rel = p.relative_to(base)
     except ValueError:
-        return False
+        return True
     cur = base
     for part in rel.parts[:-1]:
         cur = cur / part
