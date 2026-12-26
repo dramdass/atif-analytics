@@ -1,12 +1,12 @@
 {
   "schema": "atif-analytics/flow-v1",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-26T18:16:01Z",
+  "generated_at": "2026-12-26T23:04:46Z",
   "inputs": 14887,
   "sessions": 381,
   "coverage": {
-    "discovered": 327,
-    "processed": 325,
+    "discovered": 342,
+    "processed": 340,
     "failed": 0,
     "skipped": 2,
     "pending": 0
@@ -19,18 +19,11 @@
     "explicit_other": 5,
     "abstained": 6329
   },
-  "semantic_digest": "d5453c80a20c8c70a9512abdf53ec4f477115df691128373950053f8c4e4e087",
+  "semantic_digest": "49f980aa7c441c09b4a4485363c83942bcd304023a44345e947d3edca8f3030f",
   "intervention": {
     "total": 6349,
     "observable": 1494,
     "paths": [
-      {
-        "intent": "architecture",
-        "capture": "full",
-        "action": "response_only",
-        "next_move": "suppressed",
-        "count": 7
-      },
       {
         "intent": "architecture",
         "capture": "full",
@@ -230,13 +223,6 @@
       {
         "intent": "hypothesis",
         "capture": "full",
-        "action": "response_only",
-        "next_move": "suppressed",
-        "count": 17
-      },
-      {
-        "intent": "hypothesis",
-        "capture": "full",
         "action": "tool_activity",
         "next_move": "suppressed",
         "count": 36
@@ -254,13 +240,6 @@
         "action": "not_observable",
         "next_move": "suppressed",
         "count": 575
-      },
-      {
-        "intent": "implementation",
-        "capture": "full",
-        "action": "no_response",
-        "next_move": "suppressed",
-        "count": 16
       },
       {
         "intent": "implementation",
@@ -351,7 +330,7 @@
         "capture": "suppressed",
         "action": "suppressed",
         "next_move": "suppressed",
-        "count": 26
+        "count": 66
       }
     ]
   },
@@ -455,5 +434,5 @@
       }
     ]
   },
-  "snapshot_digest": "5aeff7dc35ec269a2fd0f276e2044c967acfa3d89c2928180539e1c464de65d3"
+  "snapshot_digest": "00a65efd5ef8558968bc369a79845dacb0df4de623e59572c89fc8516c3e2671"
 }

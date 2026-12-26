@@ -1,7 +1,12 @@
 {
-  "schema": "atif-analytics/semantic-v2",
+  "schema": "atif-analytics/semantic-v3",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-26T18:16:01Z",
+  "generated_at": "2026-12-26T23:04:46Z",
+  "privacy": {
+    "min_count": 5,
+    "min_sessions": 5,
+    "cross_artifact": "joint-v1"
+  },
   "inputs": 14887,
   "sessions": 381,
   "topics": {
@@ -46,23 +51,23 @@
     "inputs": 30,
     "sessions": 10,
     "history_only": 20,
-    "model_check_activity": 2
+    "model_check_activity": null
   },
   "by_intent": {
     "hypothesis": {
       "tool_activity": 69,
-      "response_only": 17,
-      "no_response": 4,
+      "response_only": null,
+      "no_response": null,
       "history_only": 575,
-      "message_only": 1,
+      "message_only": null,
       "verification_activity": 33
     },
     "experimental_design": {
       "tool_activity": 78,
       "response_only": 74,
-      "no_response": 3,
+      "no_response": null,
       "history_only": 203,
-      "message_only": 6,
+      "message_only": null,
       "verification_activity": 47
     },
     "correction": {
@@ -75,18 +80,18 @@
     },
     "architecture": {
       "tool_activity": 30,
-      "response_only": 7,
+      "response_only": null,
       "no_response": 0,
       "history_only": 219,
-      "message_only": 1,
+      "message_only": null,
       "verification_activity": 16
     },
     "implementation": {
       "tool_activity": 436,
       "response_only": 95,
-      "no_response": 16,
+      "no_response": null,
       "history_only": 1665,
-      "message_only": 11,
+      "message_only": null,
       "verification_activity": 169
     }
   },
@@ -107,19 +112,14 @@
       "sessions": 159
     },
     {
-      "harness": "Pi",
-      "inputs": 1,
-      "sessions": 1
-    },
-    {
-      "harness": "Antigravity",
-      "inputs": 227,
-      "sessions": 9
+      "harness": "Other",
+      "inputs": 228,
+      "sessions": 10
     }
   ],
   "coverage": {
-    "discovered": 327,
-    "processed": 325,
+    "discovered": 342,
+    "processed": 340,
     "failed": 0,
     "skipped": 2,
     "pending": 0
