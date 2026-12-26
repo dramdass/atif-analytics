@@ -1,12 +1,12 @@
 {
   "schema": "atif-analytics/flow-v1",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-26T13:43:07Z",
-  "inputs": 14846,
-  "sessions": 349,
+  "generated_at": "2026-12-26T14:43:53Z",
+  "inputs": 14878,
+  "sessions": 381,
   "coverage": {
-    "discovered": 265,
-    "processed": 263,
+    "discovered": 299,
+    "processed": 297,
     "failed": 0,
     "skipped": 2,
     "pending": 0
@@ -15,14 +15,14 @@
     "min_count": 5
   },
   "intent_resolution": {
-    "classified": 8519,
+    "classified": 8551,
     "explicit_other": 5,
     "abstained": 6322
   },
-  "semantic_digest": "2413348b9bf625516502485eb77d10ba2eb1cf3f6bb87067e700ed2ec97c2814",
+  "semantic_digest": "f90b00612ab8911b366574f3c1ea7cedf881d7ac68d560bf8b631bed010f403f",
   "intervention": {
-    "total": 6315,
-    "observable": 1462,
+    "total": 6347,
+    "observable": 1494,
     "paths": [
       {
         "intent": "architecture",
@@ -106,14 +106,14 @@
         "capture": "full",
         "action": "no_response",
         "next_move": "suppressed",
-        "count": 35
+        "count": 40
       },
       {
         "intent": "correction",
         "capture": "full",
         "action": "response_only",
         "next_move": "suppressed",
-        "count": 190
+        "count": 216
       },
       {
         "intent": "correction",
@@ -204,7 +204,7 @@
         "capture": "full",
         "action": "response_only",
         "next_move": "suppressed",
-        "count": 73
+        "count": 74
       },
       {
         "intent": "experimental_design",
@@ -363,7 +363,7 @@
     ]
   },
   "trajectories": {
-    "total": 349,
+    "total": 381,
     "max_inputs": 4,
     "paths": [
       {
@@ -372,7 +372,7 @@
           "correction",
           "end_of_capture"
         ],
-        "count": 76
+        "count": 107
       },
       {
         "capture": "full",
@@ -380,7 +380,7 @@
           "experimental_design",
           "end_of_capture"
         ],
-        "count": 33
+        "count": 34
       },
       {
         "capture": "full",
@@ -462,5 +462,5 @@
       }
     ]
   },
-  "snapshot_digest": "9c85ff6d5cd8a5df472b4629cfb071f8465cedfe9b63716423174d765e5ad236"
+  "snapshot_digest": "1b86079f34216acc0f0bbc48c2a686ce1b0d0450f03584db39ece6f58d545046"
 }

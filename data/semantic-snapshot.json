@@ -1,33 +1,33 @@
 {
   "schema": "atif-analytics/semantic-v2",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-26T13:43:07Z",
-  "inputs": 14846,
-  "sessions": 349,
+  "generated_at": "2026-12-26T14:43:53Z",
+  "inputs": 14878,
+  "sessions": 381,
   "topics": {
-    "inference": 3891,
-    "agents": 4077,
-    "world": 1891,
-    "cloud": 1424,
+    "inference": 3895,
+    "agents": 4087,
+    "world": 1893,
+    "cloud": 1426,
     "writing": 1893,
     "product": 497,
     "career": 163,
     "personal": 196,
-    "mixed": 315,
+    "mixed": 318,
     "coordination": 55,
-    "unknown": 444
+    "unknown": 455
   },
   "resolution": {
-    "direct": 4907,
+    "direct": 4922,
     "context": 9332,
-    "adjudicated": 63,
-    "mixed": 100,
-    "unresolved": 444
+    "adjudicated": 66,
+    "mixed": 103,
+    "unresolved": 455
   },
   "intents": {
     "hypothesis": 666,
-    "experimental_design": 361,
-    "correction": 2808,
+    "experimental_design": 362,
+    "correction": 2839,
     "architecture": 257,
     "implementation": 2223,
     "question": 1055,
@@ -36,8 +36,8 @@
   },
   "followthrough": {
     "tool_activity": 1022,
-    "response_only": 382,
-    "no_response": 58,
+    "response_only": 409,
+    "no_response": 63,
     "history_only": 4800,
     "message_only": 53,
     "verification_activity": 508
@@ -59,7 +59,7 @@
     },
     "experimental_design": {
       "tool_activity": 78,
-      "response_only": 73,
+      "response_only": 74,
       "no_response": 3,
       "history_only": 203,
       "message_only": 4,
@@ -67,8 +67,8 @@
     },
     "correction": {
       "tool_activity": 409,
-      "response_only": 190,
-      "no_response": 35,
+      "response_only": 216,
+      "no_response": 40,
       "history_only": 2138,
       "message_only": 36,
       "verification_activity": 243
@@ -103,8 +103,8 @@
     },
     {
       "harness": "Codex",
-      "inputs": 699,
-      "sessions": 127
+      "inputs": 731,
+      "sessions": 159
     },
     {
       "harness": "Pi",
@@ -118,8 +118,8 @@
     }
   ],
   "coverage": {
-    "discovered": 265,
-    "processed": 263,
+    "discovered": 299,
+    "processed": 297,
     "failed": 0,
     "skipped": 2,
     "pending": 0
