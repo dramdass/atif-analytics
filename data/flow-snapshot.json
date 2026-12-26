@@ -1,12 +1,12 @@
 {
   "schema": "atif-analytics/flow-v1",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-26T02:20:22Z",
-  "inputs": 14761,
-  "sessions": 342,
+  "generated_at": "2026-12-26T07:54:16Z",
+  "inputs": 14835,
+  "sessions": 349,
   "coverage": {
-    "discovered": 195,
-    "processed": 193,
+    "discovered": 221,
+    "processed": 219,
     "failed": 0,
     "skipped": 2,
     "pending": 0
@@ -15,14 +15,14 @@
     "min_count": 5
   },
   "intent_resolution": {
-    "classified": 8491,
+    "classified": 8516,
     "explicit_other": 5,
-    "abstained": 6265
+    "abstained": 6314
   },
-  "semantic_digest": "fa1a426fbb116af71c1e6d0907245363e764a7f16e84c34cd624494ab15e17fb",
+  "semantic_digest": "a0e48c3ca90fe4b780b3325622ac9a1796abcb9d1827d8afe943f4680d781fca",
   "intervention": {
-    "total": 6287,
-    "observable": 1455,
+    "total": 6312,
+    "observable": 1462,
     "paths": [
       {
         "intent": "architecture",
@@ -43,7 +43,7 @@
         "capture": "full",
         "action": "verification_like",
         "next_move": "suppressed",
-        "count": 15
+        "count": 16
       },
       {
         "intent": "architecture",
@@ -113,7 +113,7 @@
         "capture": "full",
         "action": "response_only",
         "next_move": "suppressed",
-        "count": 188
+        "count": 190
       },
       {
         "intent": "correction",
@@ -127,7 +127,7 @@
         "capture": "full",
         "action": "verification_like",
         "next_move": "suppressed",
-        "count": 242
+        "count": 243
       },
       {
         "intent": "correction",
@@ -197,14 +197,14 @@
         "capture": "message_only",
         "action": "not_observable",
         "next_move": "suppressed",
-        "count": 19
+        "count": 34
       },
       {
         "intent": "experimental_design",
         "capture": "full",
         "action": "response_only",
         "next_move": "suppressed",
-        "count": 72
+        "count": 73
       },
       {
         "intent": "experimental_design",
@@ -218,7 +218,7 @@
         "capture": "full",
         "action": "verification_like",
         "next_move": "suppressed",
-        "count": 45
+        "count": 47
       },
       {
         "intent": "experimental_design",
@@ -351,7 +351,7 @@
         "capture": "message_only",
         "action": "not_observable",
         "next_move": "suppressed",
-        "count": 7
+        "count": 10
       },
       {
         "intent": "suppressed",
@@ -363,7 +363,7 @@
     ]
   },
   "trajectories": {
-    "total": 342,
+    "total": 349,
     "max_inputs": 4,
     "paths": [
       {
@@ -372,7 +372,7 @@
           "correction",
           "end_of_capture"
         ],
-        "count": 74
+        "count": 76
       },
       {
         "capture": "full",
@@ -380,7 +380,7 @@
           "experimental_design",
           "end_of_capture"
         ],
-        "count": 32
+        "count": 33
       },
       {
         "capture": "full",
@@ -406,7 +406,7 @@
         "moves": [
           "suppressed"
         ],
-        "count": 52
+        "count": 54
       },
       {
         "capture": "history_only",
@@ -458,9 +458,9 @@
         "moves": [
           "suppressed"
         ],
-        "count": 7
+        "count": 9
       }
     ]
   },
-  "snapshot_digest": "364dc5eea37b27da37bdd20cd560cdbf89c6faaa9a3ffa590ab19d04d11636e4"
+  "snapshot_digest": "7837e0bd504746105a9493d46366543f54294ebacb2e170c2d4e3dcb05040165"
 }
