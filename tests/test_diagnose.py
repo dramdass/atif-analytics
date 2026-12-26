@@ -57,3 +57,16 @@ class TestDiagnose(unittest.TestCase):
             sample=queue["slices"][0]["samples"][0]
             self.assertEqual(sample["trajectory_id"],t.trajectory_id)
             self.assertEqual(sample["step_id"],next(s.step_id for s in t.steps if s.source=="user"))
+
+    def test_rejects_symlinks_fifos_and_oversized_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);real=p/"real.json";self.fixture(real)
+            link=p/"link.json";os.symlink(real,link)
+            with self.assertRaises(ValueError):diagnose([link])
+            subdir=p/"sub";subdir.mkdir();os.symlink(real,subdir/"a.json")
+            with self.assertRaises(ValueError):diagnose([subdir])
+            dirlink=p/"dirlink";os.symlink(subdir,dirlink)
+            with self.assertRaises(ValueError):diagnose([dirlink])
+            fifo=p/"pipe.json";os.mkfifo(fifo)
+            with self.assertRaises(ValueError):diagnose([fifo])
+            with self.assertRaises(ValueError):diagnose([real],max_file_bytes=32)

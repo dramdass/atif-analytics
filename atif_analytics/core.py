@@ -1,7 +1,7 @@
 """Canonical ATIF reader and deterministic, deliberately conservative analytics."""
 import hashlib
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 TOPICS = ("inference", "agents", "world", "cloud", "writing", "mixed", "unknown")
@@ -20,8 +20,60 @@ EVIDENCE = re.compile(r"\b(?:verify|validate|measure|evaluate|benchmark|ablation
 HYPOTHESIS = re.compile(r"\b(?:hypothesis|hunch|I think|what if|could it be|I suspect|maybe we|my idea|conjecture|suppose)\b", re.I)
 DIRECTION = re.compile(r"\b(?:let's|let us|try|explore|implement|build|add|create|investigate|design|develop|switch to|now focus|next step|run this|start with)\b", re.I)
 CONTROL = re.compile(r"\b(?:held.out|ablation|falsif\w+|confound\w+|negative control|positive control|confidence interval|matched (?:budget|tokens|tasks)|same (?:planner|budget|seed|harness|tasks)|freeze (?:the |all )?(?:baseline|model|checkpoint|split)|reproducib\w+)\b",re.I)
-WRAPPER = re.compile(r"<(?:system-reminder|environment_context|developer_instructions|user_instructions|tool_result|tool-response|command-output|local-command-stdout|system-reminder)[^>]*>.*?</(?:system-reminder|environment_context|developer_instructions|user_instructions|tool_result|tool-response|command-output|local-command-stdout|system-reminder)>", re.I|re.S)
+WRAPPER_TAGS = (
+    "system-reminder",
+    "environment_context",
+    "developer_instructions",
+    "user_instructions",
+    "tool_result",
+    "tool-response",
+    "command-output",
+    "local-command-stdout",
+)
+_WRAPPER_ALT = "|".join(WRAPPER_TAGS)
+_WRAPPER_TOKEN = re.compile(
+    rf"<(?:(?P<open>{_WRAPPER_ALT})(?:\s[^<>]*)?|/(?P<close>{_WRAPPER_ALT})\s*)>",
+    re.I,
+)
 SYSTEM_START = re.compile(r"^\s*(?:<system-reminder>|<environment_context>|<tool_result>|<local-command-stdout>|<command-name>|\[automated notification\]|\[agent notification\])", re.I)
+
+def strip_wrappers(text):
+    """Strip matched wrapper tag pairs in linear O(N) time without cross-tag matching."""
+    if "<" not in text:
+        return text
+    opens = []
+    closes = defaultdict(list)
+    for m in _WRAPPER_TOKEN.finditer(text):
+        tag = m.group("open")
+        if tag is not None:
+            opens.append((tag.lower(), m.start(), m.end()))
+        else:
+            closes[m.group("close").lower()].append((m.start(), m.end()))
+    if not opens or not closes:
+        return text
+    out = []
+    pos = 0
+    ptr = defaultdict(int)
+    for tag, o_start, o_end in opens:
+        if o_start < pos:
+            continue
+        tag_closes = closes.get(tag)
+        if not tag_closes:
+            continue
+        idx = ptr[tag]
+        n = len(tag_closes)
+        while idx < n and tag_closes[idx][0] < o_end:
+            idx += 1
+        ptr[tag] = idx
+        if idx < n:
+            out.append(text[pos:o_start])
+            pos = tag_closes[idx][1]
+            ptr[tag] = idx + 1
+    if not out:
+        return text
+    out.append(text[pos:])
+    return "".join(out)
+
 def text_part(value):
     if isinstance(value,str): return value
     if isinstance(value,list):
@@ -32,7 +84,7 @@ def text_part(value):
 def human_text(step):
     if step.get("source")!="user": return ""
     if step.get("tool_calls") or step.get("observation"): return ""
-    value=WRAPPER.sub("",text_part(step.get("message"))).strip()
+    value=strip_wrappers(text_part(step.get("message"))).strip()
     if not value or SYSTEM_START.search(value) or value.startswith(("[tool result]", "Command:")): return ""
     return value
 

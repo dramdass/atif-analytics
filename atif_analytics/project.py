@@ -14,6 +14,14 @@ import re
 from collections import Counter, defaultdict
 
 from .flow import INTERVENTION_INTENTS, ACTIONS, MOVES, semantic_digest, snapshot_digest
+from .safe_io import (
+    DEFAULT_MAX_FILE_BYTES,
+    ensure_private_dir,
+    open_lock_file,
+    read_regular_bytes_with_stat,
+    read_regular_json,
+    read_regular_lines_prefix,
+)
 
 LEGACY_SCHEMA = "atif-analytics/projects-v1"
 SCHEMA = "atif-analytics/projects-v2"
@@ -152,7 +160,7 @@ def _fp(path):
     return file_fingerprint(path)
 
 
-def _workspace_contexts(entries,rules):
+def _workspace_contexts(entries,rules,max_bytes=DEFAULT_MAX_FILE_BYTES):
     """Read only session metadata; preserve ambiguity across source captures."""
     found=defaultdict(set)
     for key,e in entries.items():
@@ -160,27 +168,30 @@ def _workspace_contexts(entries,rules):
         if not rs:continue
         if _fp(path)!=e["fingerprint"]:raise ValueError("project source changed")
         if fmt not in ("claude-history","claude-session","codex-session","pi-session"):continue
-        with open(path,encoding="utf-8") as f:
-            if fmt=="claude-history":
-                for line in f:
-                    try:r=json.loads(line);sid=r.get("sessionId");cwd=r.get("project")
+        if fmt=="claude-history":
+            raw,st=read_regular_bytes_with_stat(path,max_bytes=max_bytes)
+            if [st.st_mtime_ns,st.st_size,st.st_ctime_ns,st.st_ino]!=e["fingerprint"]:raise ValueError("project source changed")
+            for line in raw.decode("utf-8").splitlines():
+                try:r=json.loads(line);sid=r.get("sessionId");cwd=r.get("project")
+                except (ValueError,AttributeError):continue
+                if isinstance(sid,str) and isinstance(cwd,str):
+                    found[hashlib.sha256(("Claude\0"+sid).encode()).hexdigest()].add(workspace_project(cwd,rules))
+        elif len(rs)==1:
+            max_lines=1 if fmt in ("codex-session","pi-session") else 150
+            lines,st=read_regular_lines_prefix(path,max_lines,max_bytes=max_bytes)
+            if [st.st_mtime_ns,st.st_size,st.st_ctime_ns,st.st_ino]!=e["fingerprint"]:raise ValueError("project source changed")
+            if fmt in ("codex-session","pi-session"):
+                try:r=json.loads(lines[0]) if lines else {};meta=r.get("payload",r);cwd=meta.get("cwd")
+                except (ValueError,AttributeError):cwd=None
+                if isinstance(cwd,str):found[rs[0]["id"]].add(workspace_project(cwd,rules))
+            else:
+                # Claude session metadata is in early records. Prefer its
+                # original workspace; do not infer root from tool commands.
+                for line in lines:
+                    try:r=json.loads(line);cwd=r.get("cwd")
                     except (ValueError,AttributeError):continue
-                    if isinstance(sid,str) and isinstance(cwd,str):
-                        found[hashlib.sha256(("Claude\0"+sid).encode()).hexdigest()].add(workspace_project(cwd,rules))
-            elif len(rs)==1:
-                if fmt in ("codex-session","pi-session"):
-                    try:r=json.loads(f.readline());meta=r.get("payload",r);cwd=meta.get("cwd")
-                    except (ValueError,AttributeError):cwd=None
-                    if isinstance(cwd,str):found[rs[0]["id"]].add(workspace_project(cwd,rules))
-                else:
-                    # Claude session metadata is in early records. Prefer its
-                    # original workspace; do not infer root from tool commands.
-                    for n,line in enumerate(f):
-                        if n>=150:break
-                        try:r=json.loads(line);cwd=r.get("cwd")
-                        except (ValueError,AttributeError):continue
-                        if isinstance(cwd,str):
-                            found[rs[0]["id"]].add(workspace_project(cwd,rules));break
+                    if isinstance(cwd,str):
+                        found[rs[0]["id"]].add(workspace_project(cwd,rules));break
         if _fp(path)!=e["fingerprint"]:raise ValueError("project source changed")
     return {sid:next(iter(values)) for sid,values in found.items() if len(values)==1}
 
@@ -196,27 +207,30 @@ def refresh_projects(config,semantic):
     from .cli import atomic
     options=config["projects"];rules=compile_projects(options["public"])
     k=options.get("min_sessions",5)
+    max_bytes=int(config.get("max_file_bytes",DEFAULT_MAX_FILE_BYTES))
     allowed=options.get("publish_ids")
     if not isinstance(allowed,list) or not allowed or not all(x in rules for x in allowed):
         raise ValueError("explicit public project IDs required")
-    state=Path(config["state_dir"]).expanduser()
-    with (state/"project.lock").open("a") as lock:
+    state=ensure_private_dir(Path(config["state_dir"]).expanduser())
+    with open_lock_file(state/"project.lock") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        entries=json.loads((state/"semantic-cache.json").read_text())["entries"]
+        entries=read_regular_json(state/"semantic-cache.json")["entries"]
         rows=dedup_semantic([r for e in entries.values() for r in e.get("records",[])])
         check=aggregate_semantic(rows,semantic["coverage"])
         if semantic_digest(check)!=semantic_digest(semantic):raise ValueError("project cache and semantic snapshot differ")
         selected={r["id"]:r for r in rows}
-        contexts=_workspace_contexts(entries,rules)
+        contexts=_workspace_contexts(entries,rules,max_bytes=max_bytes)
         identity=hashlib.sha256(json.dumps([PROJECT_CACHE,options["public"]],sort_keys=True).encode()).hexdigest()
-        path=state/"project-cache.json";old=json.loads(path.read_text()) if path.exists() else {}
+        path=state/"project-cache.json";old=read_regular_json(path) if path.exists() else {}
         prior=old.get("records",{}) if old.get("identity")==identity else {}
         active={};output=[]
         for key,e in sorted(entries.items()):
             source,fmt,h=key.split("\0")
             chosen={r["id"]:r for r in e.get("records",[]) if r["id"] not in active and selected.get(r["id"])==r}
             if not chosen:continue
-            if _fp(source)!=e["fingerprint"]:raise ValueError("project source changed")
+            fp=_fp(source)
+            if fp!=e["fingerprint"]:raise ValueError("project source changed")
+            if fp[1]>max_bytes:raise ValueError("project source exceeds max_file_bytes")
             signatures={sid:hashlib.sha256(json.dumps([key,e["fingerprint"],r],sort_keys=True,separators=(",",":")).encode()).hexdigest() for sid,r in chosen.items()}
             fresh={sid:r for sid,r in chosen.items() if prior.get(sid,{}).get("signature")!=signatures[sid]}
             results={}
@@ -263,10 +277,10 @@ def public_project_update_safe(previous,current):
     A published Git history is observable, so per-snapshot cell suppression
     alone is insufficient. For each changed existing row require a change
     of at least k distinct associated sessions, plus at least k in each
-    changed disclosed integer count. Removed rows require explicit review.
-    Newly emitted rows have already passed the snapshot's distinct-session
-    floor. This reduces temporal differencing risk; it is not a formal
-    differential-privacy guarantee.
+    changed disclosed integer count and each changed complementary bin.
+    Removed rows require explicit review. Newly emitted rows have already
+    passed the snapshot's distinct-session floor. This reduces temporal
+    differencing risk; it is not a formal differential-privacy guarantee.
     """
     if current["privacy"]["min_sessions"]<previous["privacy"]["min_sessions"]:return False
     k=max(previous["privacy"]["min_sessions"],current["privacy"]["min_sessions"])
@@ -285,4 +299,8 @@ def public_project_update_safe(previous,current):
             a,b=old[field],new[field]
             if a is None and type(b)is int:return False # new disclosures require review
             if type(a)is int and type(b)is int and a!=b and abs(a-b)<k:return False
+        for hi,lo in (("inputs","interventions"),("interventions","observable"),("observable","verification_like")):
+            if all(type(r[f])is int for r in (old,new) for f in (hi,lo)):
+                delta=abs((new[hi]-new[lo])-(old[hi]-old[lo]))
+                if 0<delta<k:return False
     return True

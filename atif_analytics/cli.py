@@ -1,8 +1,51 @@
 """Aggregate-only CLI, incremental cache, and explicit public JSON publisher."""
-import argparse, base64, fcntl, glob, hashlib, json, os, subprocess, sys, tempfile
+import argparse, base64, errno, fcntl, glob, hashlib, json, math, os, re, stat, subprocess, sys, tempfile, time, urllib.parse
 from pathlib import Path
+
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
 from .core import HARNESSES, aggregate, summarize_trajectory, validate_snapshot
 from .adapters import FORMATS, trajectories
+from .safe_io import (
+    DEFAULT_MAX_FILE_BYTES,
+    ensure_private_dir,
+    has_symlink_under,
+    open_lock_file,
+    read_regular_json,
+    read_regular_lines_prefix,
+    read_regular_text,
+    static_glob_prefix,
+)
+
+GH_USER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+GH_REPO_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+GH_BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,255}$")
+
+
+def validate_github_target(repo, user):
+    if not isinstance(user, str) or not GH_USER.fullmatch(user):
+        raise ValueError("invalid GitHub user")
+    if not isinstance(repo, str) or not repo.startswith(user + "/") or repo.count("/") != 1:
+        raise ValueError("repository must be owned by the explicit publishing account")
+    name = repo.split("/", 1)[1]
+    if not GH_REPO_NAME.fullmatch(name) or name in (".", "..") or ".." in name or name.startswith("-"):
+        raise ValueError("invalid GitHub repository")
+
+
+def encode_github_branch(branch):
+    if (not isinstance(branch, str) or not GH_BRANCH.fullmatch(branch)
+            or branch.startswith(("/", "-", ".")) or branch.endswith(("/", "."))
+            or ".." in branch or "//" in branch or branch.endswith(".lock")):
+        raise ValueError("invalid default branch")
+    return urllib.parse.quote(branch, safe="")
+
+
+def settle_window_ns(config):
+    val = config.get("settle_seconds", 0)
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+        raise ValueError("settle_seconds must be a non-negative number")
+    return int(val * 1_000_000_000)
+
 
 def atomic(path,data):
     path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
@@ -13,8 +56,11 @@ def atomic(path,data):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 
-def expand_sources(config):
+def expand_sources(config, *, now_ns=None, include_unsettled=None):
     seen=set();out=[]
+    max_bytes=int(config.get("max_file_bytes",DEFAULT_MAX_FILE_BYTES))
+    settle_ns=settle_window_ns(config)
+    if now_ns is None:now_ns=time.time_ns()
     for source in config["sources"]:
         fmt,h=source["format"],source["harness"]
         if fmt not in FORMATS or h not in HARNESSES:raise ValueError("unsupported source")
@@ -22,22 +68,35 @@ def expand_sources(config):
         ids=None
         if source.get("claude_history_index"):
             ids=set()
-            for line in Path(source["claude_history_index"]).expanduser().open():
+            hist_text=read_regular_text(Path(source["claude_history_index"]).expanduser(),max_bytes=max_bytes)
+            for line in hist_text.splitlines():
                 try:
                     sid=json.loads(line).get("sessionId")
                     if isinstance(sid,str):ids.add(sid)
                 except (ValueError,AttributeError):pass
         for pattern in source["globs"]:
+            base=static_glob_prefix(pattern)
             for name in glob.glob(os.path.expanduser(pattern),recursive=True):
                 p=Path(name)
-                if not p.is_file() and not (fmt=="harbor-job" and p.is_dir()):continue
+                if has_symlink_under(p,base):continue
+                try:lst=os.lstat(p)
+                except OSError:continue
+                is_harbor=fmt=="harbor-job" and stat.S_ISDIR(lst.st_mode)
+                if not stat.S_ISREG(lst.st_mode) and not is_harbor:continue
                 p=p.resolve()
                 if ids is not None and p.stem not in ids:continue
+                key_str=str(p)+"\0"+fmt+"\0"+h
+                if settle_ns>0 and (include_unsettled is None or key_str not in include_unsettled):
+                    if is_harbor:
+                        try:mtime_ns=file_fingerprint(p)[0]
+                        except OSError:continue
+                    else:mtime_ns=lst.st_mtime_ns
+                    if now_ns-mtime_ns<settle_ns:continue
                 if fmt=="codex-session" and source.get("human_facing_only",False):
                     try:
-                        with p.open() as file:
-                            meta=json.loads(file.readline()).get("payload",{})
-                            origin=meta.get("source")
+                        lines,_=read_regular_lines_prefix(p,1,max_bytes=max_bytes,check_file_size=False)
+                        meta=json.loads(lines[0]).get("payload",{}) if lines else {}
+                        origin=meta.get("source")
                         if not isinstance(origin,str) or origin not in ("vscode","cli","desktop","exec") or meta.get("thread_source") not in (None,"user"):continue
                     except (OSError,ValueError,AttributeError):continue
                 key=(str(p),fmt,h)
@@ -52,28 +111,47 @@ def file_fingerprint(p):
     Keep the second item as the input-byte bound used by both scanners.
     """
     p=Path(p)
-    st=p.stat()
-    if not p.is_dir():
+    st=os.lstat(p)
+    if stat.S_ISLNK(st.st_mode):
+        raise OSError(errno.ELOOP,"symlink not allowed",os.fspath(p))
+    if stat.S_ISREG(st.st_mode):
         return [st.st_mtime_ns,st.st_size,st.st_ctime_ns,st.st_ino]
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError(errno.EINVAL,"not a regular file or directory",os.fspath(p))
     names={"trajectory.json","trajectory.atif.jsonl","trajectory.atif-e.jsonl","result.json","reward.txt"}
-    rows=[];size=0
-    for item in sorted(p.rglob("*")):
-        if item.name not in names or not item.is_file():continue
-        f=item.stat();size+=f.st_size
-        rows.append([item.relative_to(p).as_posix(),f.st_mtime_ns,f.st_size,f.st_ctime_ns,f.st_ino])
-    return [st.st_mtime_ns,size,hashlib.sha256(json.dumps(rows,separators=(",",":")).encode()).hexdigest()]
+    rows=[];size=0;latest_mtime=st.st_mtime_ns
+    for root,dirs,files in os.walk(p,followlinks=False):
+        dirs.sort()
+        for d in list(dirs):
+            if stat.S_ISLNK(os.lstat(os.path.join(root,d)).st_mode):
+                dirs.remove(d)
+        for fname in sorted(files):
+            if fname not in names:continue
+            item=Path(root)/fname
+            f=os.lstat(item)
+            if stat.S_ISLNK(f.st_mode):
+                raise OSError(errno.ELOOP,"symlink not allowed",os.fspath(item))
+            if not stat.S_ISREG(f.st_mode):
+                raise OSError(errno.EINVAL,"not a regular file",os.fspath(item))
+            size+=f.st_size
+            if f.st_mtime_ns>latest_mtime:latest_mtime=f.st_mtime_ns
+            rows.append([item.relative_to(p).as_posix(),f.st_mtime_ns,f.st_size,f.st_ctime_ns,f.st_ino])
+    rows.sort(key=lambda r:r[0])
+    return [latest_mtime,size,hashlib.sha256(json.dumps(rows,separators=(",",":")).encode()).hexdigest()]
 
 
-def refresh(config_path,limit):
-    cfg=json.loads(Path(config_path).expanduser().read_text())
-    state=Path(cfg["state_dir"]).expanduser();state.mkdir(mode=0o700,parents=True,exist_ok=True)
-    sources=expand_sources(cfg); discovered=len(sources)
-    with (state/"refresh.lock").open("a") as lock:
+def refresh(config_path,limit,*,now_ns=None):
+    cfg=read_regular_json(Path(config_path).expanduser(),follow_symlinks=True)
+    state=ensure_private_dir(Path(cfg["state_dir"]).expanduser())
+    scan_now=time.time_ns() if now_ns is None else now_ns
+    with open_lock_file(state/"refresh.lock") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        cache_path=state/"cache.json"; old=json.loads(cache_path.read_text()) if cache_path.exists() else {}
+        sources=expand_sources(cfg,now_ns=scan_now); discovered=len(sources)
+        start_keys={str(p)+"\0"+fmt+"\0"+h for p,fmt,h in sources}
+        cache_path=state/"cache.json"; old=read_regular_json(cache_path) if cache_path.exists() else {}
         if old.get("version")!=2:old={"version":2,"entries":{}}
         cache=old["entries"]
-        work=[];active={}; max_bytes=int(cfg.get("max_file_bytes",150_000_000))
+        work=[];active={}; max_bytes=int(cfg.get("max_file_bytes",DEFAULT_MAX_FILE_BYTES))
         for p,fmt,h in sources:
             key=str(p)+"\0"+fmt+"\0"+h
             try:fp=file_fingerprint(p)
@@ -98,7 +176,7 @@ def refresh(config_path,limit):
                 # A converter error may contain raw prompts or paths. Only store its count.
                 active[key]={"fingerprint":fp,"status":"failed","records":[]}
             bytes_used+=fp[1];jobs+=1
-        end_sources=expand_sources(cfg)
+        end_sources=expand_sources(cfg,now_ns=scan_now,include_unsettled=start_keys)
         end_keys=set()
         for p,fmt,h in end_sources:
             key=str(p)+"\0"+fmt+"\0"+h;end_keys.add(key)
@@ -115,7 +193,7 @@ def refresh(config_path,limit):
         atomic(cache_path,{"version":2,"entries":active})
         previous=state/"public-snapshot.json"
         if not status["pending"] and not status["failed"] and snapshot["inputs"]>0 and (
-            not previous.exists() or snapshot["inputs"]>=json.loads(previous.read_text()).get("inputs",0)):
+            not previous.exists() or snapshot["inputs"]>=read_regular_json(previous).get("inputs",0)):
             atomic(previous,snapshot)
         else:atomic(state/"candidate-public-snapshot.json",snapshot)
         return snapshot
@@ -124,7 +202,7 @@ def publish(snapshot,repo,user):
     validate_snapshot(snapshot)
     if snapshot["inputs"]==0:raise ValueError("refusing empty public snapshot")
     if snapshot["coverage"]["pending"] or snapshot["coverage"]["failed"]:return "incomplete scan; previous snapshot retained"
-    if not repo.startswith(user+"/") or repo.count("/")!=1:raise ValueError("repository must be owned by the explicit publishing account")
+    validate_github_target(repo,user)
     token=subprocess.check_output(["gh","auth","token","--user",user],text=True).strip()
     env={**os.environ,"GH_TOKEN":token}
     def api(path,*args,input=None):
@@ -161,7 +239,7 @@ def main():
     c.add_argument("snapshot",type=Path);c.add_argument("--repo",required=True);c.add_argument("--user",required=True)
     ns=p.parse_args()
     if ns.command=="analyze":
-        files=sorted(set(q for x in ns.paths for q in (x.glob("*.json") if x.is_dir() else [x])))
+        files=sorted(set(q for x in ns.paths for q in (x.glob("*.json") if (not x.is_symlink() and x.is_dir()) else [x])))
         records=[];failed=0
         for f in files:
             try:records.extend(summarize_trajectory(t,ns.harness) for t in trajectories(f,"atif"))
@@ -183,26 +261,42 @@ def main():
             p.exit(1,"receipt diagnostic failed: check independent digest, inputs and atif-evals version; no report published\n")
         print(json.dumps(report,indent=2))
     elif ns.command=="refresh":
-        s=refresh(ns.config,max(1,ns.limit))
+        regular_config=read_regular_json(Path(ns.config).expanduser(),follow_symlinks=True)
+        scan_now=time.time_ns()
+        s=refresh(ns.config,max(1,ns.limit),now_ns=scan_now)
         print(json.dumps({"inputs":s["inputs"],"sessions":s["sessions"],"coverage":s["coverage"]}))
-        if ns.publish:
-            cfg=json.loads(Path(ns.config).expanduser().read_text())["publish"]
-            print(publish(s,cfg["repo"],cfg["user"]))
-        regular_config=json.loads(Path(ns.config).expanduser().read_text())
-        if regular_config.get("semantic",{}).get("enabled"):
-            run_semantic(ns.config,ns.limit,ns.publish)
+        sem_cfg=regular_config.get("semantic",{})
+        sem_enabled=bool(sem_cfg.get("enabled"))
+        paired_gate=sem_enabled and bool(sem_cfg.get("publish_paired",False))
+        if ns.publish and not paired_gate:
+            pub=regular_config["publish"]
+            print(publish(s,pub["repo"],pub["user"]))
+        if sem_enabled:
+            if paired_gate and ns.publish:
+                if s["inputs"]==0 or s["coverage"]["pending"] or s["coverage"]["failed"]:
+                    run_semantic(ns.config,ns.limit,False,now_ns=scan_now)
+                    print("incomplete scan; previous snapshot retained")
+                else:
+                    sem_status=run_semantic(ns.config,ns.limit,True,now_ns=scan_now)
+                    if sem_status in ("published paired semantic and flow aggregates","paired aggregate unchanged"):
+                        pub=regular_config["publish"]
+                        print(publish(s,pub["repo"],pub["user"]))
+                    else:
+                        print("paired semantic snapshot not ready; public snapshot retained")
+            else:
+                run_semantic(ns.config,ns.limit,ns.publish,now_ns=scan_now)
     elif ns.command=="semantic-refresh":run_semantic(ns.config,ns.limit,ns.publish)
     elif ns.command=="review-bundle":
         from .review_bridge import export_review
         out,n,d=export_review(ns.config,ns.out,max(1,ns.representative),max(0,ns.diagnostic))
         print(json.dumps({"bundle":str(out),"representative":n,"diagnostic":d}))
-    else:print(publish(json.loads(ns.snapshot.read_text()),ns.repo,ns.user))
+    else:print(publish(read_regular_json(ns.snapshot),ns.repo,ns.user))
 
-def run_semantic(config,limit,do_publish):
-    from .semantic_runner import refresh_semantic,publish_semantic,read_ready_flow
-    s=refresh_semantic(config,max(1,limit))
+def run_semantic(config,limit,do_publish,*,now_ns=None):
+    from .semantic_runner import complete,refresh_semantic,publish_semantic,read_ready_flow
+    s=refresh_semantic(config,max(1,limit),now_ns=now_ns)
     print(json.dumps({"semantic_inputs":s["inputs"],"semantic_sessions":s["sessions"],"coverage":s["coverage"]}))
-    cfg=json.loads(Path(config).expanduser().read_text())
+    cfg=read_regular_json(Path(config).expanduser(),follow_symlinks=True)
     flow=read_ready_flow(Path(cfg["state_dir"]).expanduser(),s)
     project=None
     project_enabled=cfg.get("projects",{}).get("publish",False)
@@ -211,14 +305,28 @@ def run_semantic(config,limit,do_publish):
         try:
             project=refresh_projects(cfg,s)
         except (ValueError,OSError):
-            print("project attribution incomplete; previous public snapshot retained")
-            return
+            msg="project attribution incomplete; previous public snapshot retained"
+            print(msg)
+            return msg
         print(json.dumps({"project_inputs":sum(p["inputs"] for p in project["projects"]),"project_groups":len(project["projects"])}))
     if do_publish:
         if not cfg.get("semantic",{}).get("publish_paired",False):
-            print("paired publication disabled; enable after reviewing the complete local snapshot")
-            return
+            msg="paired publication disabled; enable after reviewing the complete local snapshot"
+            print(msg)
+            return msg
+        if not complete(s):
+            msg="incomplete semantic scan; public snapshot retained"
+            print(msg)
+            return msg
+        if flow is None:
+            msg="matching flow snapshot unavailable; public snapshot retained"
+            print(msg)
+            return msg
         if project_enabled and project is None:
-            print("matching project aggregate unavailable; previous public snapshot retained")
-            return
-        print(publish_semantic(s,cfg["publish"]["repo"],cfg["publish"]["user"],flow,project))
+            msg="matching project aggregate unavailable; previous public snapshot retained"
+            print(msg)
+            return msg
+        msg=publish_semantic(s,cfg["publish"]["repo"],cfg["publish"]["user"],flow,project)
+        print(msg)
+        return msg
+    return None

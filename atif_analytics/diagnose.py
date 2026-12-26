@@ -4,9 +4,13 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 import json
 import os
+import stat
 from pathlib import Path
 
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
 from .core import CORRECT, EVIDENCE, human_text
+from .safe_io import DEFAULT_MAX_FILE_BYTES, open_regular_fd, read_regular_json
 
 ACTIONS=("not_observable","verification_like","tool_activity","response_only","no_response")
 SLICES={
@@ -17,7 +21,7 @@ SLICES={
 }
 
 
-def diagnose(paths,queue_limit=10,fmt="atif"):
+def diagnose(paths,queue_limit=10,fmt="atif",*,max_file_bytes=DEFAULT_MAX_FILE_BYTES):
     """Return closed aggregate counts and a private, bounded review queue.
 
     Caller must keep the second return value local. Explicit inputs only: no
@@ -29,8 +33,26 @@ def diagnose(paths,queue_limit=10,fmt="atif"):
     from atif_evals.interaction import iter_windows
     from atif_evals.convert import FORMATS,iter_trajectories
     if fmt not in FORMATS or fmt=="harbor-job":raise ValueError("normalize Harbor jobs to ATIF first")
-    if fmt!="atif" and any(not p.is_file() for p in paths):raise ValueError("vendor inputs must be explicit files")
-    files=sorted({q.resolve() for p in paths for q in (p.glob("*.json") if p.is_dir() else [p])})
+    candidates=[]
+    for raw in paths:
+        p=Path(raw)
+        try:st=os.lstat(p)
+        except OSError:raise ValueError("invalid input; no diagnostic report produced") from None
+        if stat.S_ISLNK(st.st_mode):raise ValueError("invalid input; no diagnostic report produced")
+        if stat.S_ISDIR(st.st_mode):
+            if fmt!="atif":raise ValueError("vendor inputs must be explicit files")
+            for q in sorted(p.glob("*.json")):
+                try:qst=os.lstat(q)
+                except OSError:raise ValueError("invalid input; no diagnostic report produced") from None
+                if stat.S_ISLNK(qst.st_mode) or not stat.S_ISREG(qst.st_mode):
+                    raise ValueError("invalid input; no diagnostic report produced")
+                candidates.append(q.resolve())
+        elif stat.S_ISREG(st.st_mode):
+            candidates.append(p.resolve())
+        else:
+            if fmt!="atif":raise ValueError("vendor inputs must be explicit files")
+            raise ValueError("invalid input; no diagnostic report produced")
+    files=sorted(set(candidates))
     if not files:raise ValueError("no explicit ATIF files")
     ids=set();counts=Counter();captures=Counter();evidence=Counter()
     slice_counts=Counter();slice_sessions=defaultdict(set);queue=defaultdict(list)
@@ -44,8 +66,22 @@ def diagnose(paths,queue_limit=10,fmt="atif"):
     def normalized():
         for file in files:
             try:
-                if fmt=="atif":yield atif.load(file)
-                else:yield from iter_trajectories(file,fmt)
+                if fmt=="atif":
+                    if file.name.endswith((".atif.jsonl",".atif-e.jsonl")):
+                        raise ValueError("ATIF v2 is not supported")
+                    data=read_regular_json(file,max_bytes=max_file_bytes)
+                    if isinstance(data,dict) and str(data.get("schema_version","")).startswith("ATIF-v2"):
+                        raise ValueError("ATIF v2 is not supported")
+                    yield atif.Trajectory.model_validate(data)
+                else:
+                    fd,before=open_regular_fd(file,max_bytes=max_file_bytes)
+                    os.close(fd)
+                    sig=(before.st_dev,before.st_ino,before.st_mtime_ns,before.st_size,before.st_ctime_ns)
+                    yield from iter_trajectories(file,fmt)
+                    fd,after=open_regular_fd(file,max_bytes=max_file_bytes)
+                    os.close(fd)
+                    if (after.st_dev,after.st_ino,after.st_mtime_ns,after.st_size,after.st_ctime_ns)!=sig:
+                        raise ValueError("input changed during diagnostic scan")
             except Exception:
                 raise ValueError("invalid input; no diagnostic report produced") from None
 
@@ -85,5 +121,5 @@ def diagnose(paths,queue_limit=10,fmt="atif"):
 
 def write_private_queue(path,data):
     """Create a new mode-0600 file, never replace existing files or symlinks."""
-    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)
     with os.fdopen(fd,"w") as f:json.dump(data,f,indent=2);f.write("\n")

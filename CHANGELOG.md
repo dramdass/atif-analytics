@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.7
+
+- Add configurable `settle_seconds` to defer actively growing transcript files during scans, fixing census drift livelocks.
+- Gate paired publication on matching population, preserve accurate diagnostic status ordering, and prevent k-anonymity differencing leaks across project companions.
+- Harden JSON/file I/O (`O_NOFOLLOW`, bounded reads, safe writes), sanitize GitHub API URLs and auth handling, set `LITELLM_LOCAL_MODEL_COST_MAP=True` for offline workers, and align CI with ATIF-evals v0.1.10 and ATIF Visuals v0.1.6.
+
 ## 0.3.6
 
 - Use the hardened Evals v0.1.9 receipt join; reject lossy JSON numeric variants and no-follow file handling in the shared bridge.
