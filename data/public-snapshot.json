@@ -1,7 +1,7 @@
 {
   "schema": "atif-analytics/v1",
   "classifier": "local-rules-v1",
-  "generated_at": "2026-12-26T12:11:53Z",
+  "generated_at": "2026-12-26T13:12:29Z",
   "inputs": 14846,
   "sessions": 349,
   "first_date": "2026-03-31",
@@ -53,8 +53,8 @@
     }
   ],
   "coverage": {
-    "discovered": 257,
-    "processed": 255,
+    "discovered": 261,
+    "processed": 259,
     "failed": 0,
     "skipped": 2,
     "pending": 0
