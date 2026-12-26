@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: dramdass/atif-evals
-          ref: 71982133df0f7eebe856080496b0ae3af1a55584 # v0.1.7
+          ref: f39f4877f52bcd57ddec8266049f29f25a79eb5d # v0.1.8
           path: evals-upstream
           persist-credentials: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -54,5 +54,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/atif-empty-home"
           sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/evals-upstream/.venv/bin/python" -m atif_analytics diagnose examples/diagnose > /tmp/diagnose.json
           diff -u examples/diagnose-expected.json /tmp/diagnose.json
+      - name: Offline outcome-only receipt diagnostic
+        run: |
+          fixture="$PWD/evals-upstream/examples/decision-receipts"
+          sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/evals-upstream/.venv/bin/python" -m atif_analytics diagnose-receipts "$fixture/traces" --receipts "$fixture/verifier-receipts.json" --receipt-sha256 "$(cat "$fixture/expected-receipt-sha256.txt")" > "$RUNNER_TEMP/receipt-report.json"
+          diff -u "$fixture/expected-report.json" "$RUNNER_TEMP/receipt-report.json"
       - run: uv build --build-constraints build-constraints.txt
       - run: git -C evals-upstream diff --exit-code -- uv.lock

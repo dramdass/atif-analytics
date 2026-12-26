@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.5
+
+- Add a local receipt diagnostic delegated to ATIF-evals v0.1.8. It returns only matched outcome counts and keeps decision-only captures ineligible as full trajectories.
+- Check the shared synthetic receipt fixture with the pinned Evals command in cross-repo CI. No collector, publication or snapshot migration.
+
 ## 0.3.4
 
 - Reject ATIF v2-only snapshots and event streams explicitly; v1 remains the supported input format.

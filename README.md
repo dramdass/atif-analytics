@@ -328,3 +328,26 @@ did not establish distinct-session support. A v2 marker indicates collector
 policy, not independent proof of private session membership. A migration from
 legacy IDs to public-neutral IDs requires explicit review; source aliases and
 workspace mappings remain private and historical public Git commits remain intact.
+
+
+## Diagnose independent decision receipts
+
+Use the [ATIF-evals v0.1.8 decision receipt fixture](https://github.com/dramdass/atif-evals/tree/v0.1.8/examples/decision-receipts)
+with its locked environment. From an Analytics checkout:
+
+```sh
+git clone --branch v0.1.8 https://github.com/dramdass/atif-evals ../atif-evals-v0.1.8
+uv --directory ../atif-evals-v0.1.8 sync --locked --python 3.13.13
+fixture=../atif-evals-v0.1.8/examples/decision-receipts
+../atif-evals-v0.1.8/.venv/bin/python -m atif_analytics diagnose-receipts "$fixture/traces" \
+  --receipts "$fixture/verifier-receipts.json" \
+  --receipt-sha256 "$(cat "$fixture/expected-receipt-sha256.txt")"
+```
+
+The closed report matches the Evals join: two matched synthetic decisions, one
+passed, one failed, zero complete trajectories eligible. The receipt-file hash
+must come from a trusted independent verifier; hashes establish content binding,
+not authenticity. This command calls the Evals join directly, never infers
+outcomes from agent messages and does not read collector configuration or
+publish a snapshot. The outcome-only report is distinct from collaboration
+response windows and semantic analytics. Use only reviewed aggregates.
