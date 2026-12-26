@@ -35,13 +35,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: dramdass/atif-visuals
-          ref: fee92342b386860b4ee5badca95d7c7f9e895ed0 # v0.1.7
+          ref: 015a28e54e675f59fdded398e22ed29ebfbc764a # v0.1.8
           path: visuals-consumer
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: dramdass/atif-evals
-          ref: 02dc7c09d192bece48d83ede30735c143d575a7c # v0.1.11
+          ref: 2f68c141bf16ca5400369c0c5e7d7a3441c68dc0 # v0.1.12
           path: evals-upstream
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
