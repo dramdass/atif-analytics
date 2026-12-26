@@ -77,15 +77,29 @@ def compile_private_aliases(mapping=None):
 def _reject_json_constant(value):
     raise ValueError(f"invalid JSON constant: {value}")
 
-def _write_all(stream,data):
+def _write_all(stream,data,timeout=120.0,*,deadline=None):
+    if deadline is None:
+        deadline=time.monotonic()+timeout
+    fd=stream.fileno()
+    os.set_blocking(fd,False)
     view=memoryview(data)
     while view:
-        n=stream.write(view)
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            raise TimeoutError("local worker request write timed out")
+        _,writable,_=select.select([],[fd],[],remaining)
+        if not writable:
+            raise TimeoutError("local worker request write timed out")
+        try:
+            n=os.write(fd,view)
+        except BlockingIOError:
+            continue
         if not n:raise BrokenPipeError("local worker stdin closed")
         view=view[n:]
 
-def _read_json_line(stream,buf,timeout):
-    deadline=time.monotonic()+timeout
+def _read_json_line(stream,buf,timeout,*,deadline=None):
+    if deadline is None:
+        deadline=time.monotonic()+timeout
     fd=stream.fileno()
     while True:
         nl=buf.find(b"\n")
@@ -99,7 +113,10 @@ def _read_json_line(stream,buf,timeout):
         ready,_,_=select.select([fd],[],[],remaining)
         if not ready:
             raise TimeoutError("local worker response timed out")
-        chunk=os.read(fd,65536)
+        try:
+            chunk=os.read(fd,65536)
+        except BlockingIOError:
+            continue
         if not chunk:
             if buf:
                 line=bytes(buf)
@@ -138,6 +155,8 @@ class EmbedClient:
     def __init__(self,python,*,timeout=120.0,startup_timeout=120.0):
         self.timeout=timeout
         self._buf=bytearray()
+        self._req_id=0
+        self._closed=False
         env={**os.environ,"HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","TOKENIZERS_PARALLELISM":"false"}
         self.child=subprocess.Popen([os.path.expanduser(python),"-m","atif_analytics.semantic_worker"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0,env=env)
         try:
@@ -145,25 +164,53 @@ class EmbedClient:
             if not isinstance(ready,dict) or ready.get("ready") is not True:
                 raise RuntimeError("local model unavailable")
         except BaseException:
-            self.close(wait_timeout=1)
+            self.close(wait_timeout=0.1,term_timeout=min(2.0,max(0.2,startup_timeout)))
             raise
+    @property
+    def alive(self):
+        return not self._closed and self.child is not None and self.child.poll() is None
+    def _abort(self):
+        self.close(wait_timeout=0.1,term_timeout=min(2.0,max(0.2,self.timeout)))
     def scores(self,texts):
         if not texts:return []
+        if not self.alive:
+            self._abort()
+            raise BrokenPipeError("local embedding worker is closed")
         out=[]
         for i in range(0,len(texts),192):
             chunk=[t[:1200]+(" "+t[-500:] if len(t)>1700 else "") for t in texts[i:i+192]]
-            _write_all(self.child.stdin,(json.dumps(chunk,allow_nan=False)+"\n").encode("utf-8"))
-            res=_read_json_line(self.child.stdout,self._buf,self.timeout)
-            if not isinstance(res,list) or len(res)!=len(chunk):raise RuntimeError("local embedding failed")
-            out.extend(res)
+            self._req_id+=1
+            req_id=self._req_id
+            deadline=time.monotonic()+self.timeout
+            payload=(json.dumps({"req_id":req_id,"texts":chunk},allow_nan=False)+"\n").encode("utf-8")
+            try:
+                _write_all(self.child.stdin,payload,self.timeout,deadline=deadline)
+                res=_read_json_line(self.child.stdout,self._buf,self.timeout,deadline=deadline)
+            except (TimeoutError,EOFError,BrokenPipeError,OSError,ValueError):
+                self._abort()
+                raise
+            if not isinstance(res,dict) or type(res.get("req_id")) is not int or res.get("req_id")!=req_id:
+                self._abort()
+                raise RuntimeError("local embedding IPC desynchronized")
+            if "error" in res:
+                raise RuntimeError("local embedding failed")
+            batch=res.get("result")
+            if not isinstance(batch,list) or len(batch)!=len(chunk):
+                self._abort()
+                raise RuntimeError("local embedding failed")
+            out.extend(batch)
         return out
     def close(self,*,wait_timeout=20,term_timeout=5):
+        self._closed=True
+        self._buf.clear()
         _close_child(self.child,timeout=wait_timeout,term_timeout=term_timeout)
 
 class ResidualClient:
     def __init__(self,python,model_path,*,timeout=300.0,startup_timeout=120.0):
         self.timeout=timeout
         self._buf=bytearray()
+        self._req_id=0
+        self._closed=False
         env={**os.environ,"HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","TOKENIZERS_PARALLELISM":"false"}
         self.child=subprocess.Popen([os.path.expanduser(python),"-m","atif_analytics.residual_worker",os.path.expanduser(model_path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0,env=env)
         try:
@@ -171,19 +218,45 @@ class ResidualClient:
             if not isinstance(ready,dict) or ready.get("ready") is not True:
                 raise RuntimeError("local residual model unavailable")
         except BaseException:
-            self.close(wait_timeout=1)
+            self.close(wait_timeout=0.1,term_timeout=min(2.0,max(0.2,startup_timeout)))
             raise
+    @property
+    def alive(self):
+        return not self._closed and self.child is not None and self.child.poll() is None
+    def _abort(self):
+        self.close(wait_timeout=0.1,term_timeout=min(2.0,max(0.2,self.timeout)))
     def classify(self,texts):
         if not texts:return []
+        if not self.alive:
+            self._abort()
+            raise BrokenPipeError("local residual worker is closed")
         out=[]
         for i in range(0,len(texts),64):
             chunk=texts[i:i+64]
-            _write_all(self.child.stdin,(json.dumps(chunk,allow_nan=False)+"\n").encode("utf-8"))
-            result=_read_json_line(self.child.stdout,self._buf,self.timeout)
-            if not isinstance(result,list) or len(result)!=len(chunk) or not all(x in SEMANTIC_TOPICS for x in result):raise RuntimeError("local adjudication failed")
+            self._req_id+=1
+            req_id=self._req_id
+            deadline=time.monotonic()+self.timeout
+            payload=(json.dumps({"req_id":req_id,"texts":chunk},allow_nan=False)+"\n").encode("utf-8")
+            try:
+                _write_all(self.child.stdin,payload,self.timeout,deadline=deadline)
+                res=_read_json_line(self.child.stdout,self._buf,self.timeout,deadline=deadline)
+            except (TimeoutError,EOFError,BrokenPipeError,OSError,ValueError):
+                self._abort()
+                raise
+            if not isinstance(res,dict) or type(res.get("req_id")) is not int or res.get("req_id")!=req_id:
+                self._abort()
+                raise RuntimeError("local residual IPC desynchronized")
+            if "error" in res:
+                raise RuntimeError("local adjudication failed")
+            result=res.get("result")
+            if not isinstance(result,list) or len(result)!=len(chunk) or not all(x in SEMANTIC_TOPICS for x in result):
+                self._abort()
+                raise RuntimeError("local adjudication failed")
             out.extend(result)
         return out
     def close(self,*,wait_timeout=20,term_timeout=5):
+        self._closed=True
+        self._buf.clear()
         _close_child(self.child,timeout=wait_timeout,term_timeout=term_timeout)
 
 def confident(score,minimum=.49,margin=.025):

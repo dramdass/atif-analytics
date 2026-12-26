@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.9
+
+- Eliminate no-op GitHub commit churn when zero-input files increment `coverage.discovered`/`processed` without substantive aggregate changes, bundle `data/public-snapshot.json` into `publish_semantic()`'s single atomic Git tree commit when paired publication is enabled, hold `refresh.lock`/`semantic.lock` across publication, verify repo ownership in `cli.py:publish()`, and add 60s timeouts to all `gh` subprocess calls.
+- Prevent IPC worker timeout desynchronization and blocking write deadlocks via monotonic `req_id` tagging, immediate worker termination on timeout/EOF/pipe/desync errors, non-blocking `select`-guarded `_write_all`, and bounded worker respawn in `semantic_runner.py`.
+- Harden privacy across `flow.py` and `project.py`: enforce distinct-session support `>= k` in `flow.py:_coarsen_interventions`, add `paired_privacy_audit()` documenting `semantic-v2:by_intent`/`flow-v1` marginal coupling, enforce `unattributed_inputs` k-anonymity and cross-snapshot semantic residual checks in `project.py`, and strengthen `public_project_update_safe()` against small `unattributed_inputs`/`sessions` deltas and `int -> None` suppression flips on changed rows.
+- Harden `safe_io.py` (`O_NONBLOCK` + `fchmod(0o600)` in `open_lock_file`, reject `NaN`/`Infinity` in `read_regular_json`, fail closed in `has_symlink_under`), remove duplicate `terraform` keyword in `core.py`, deflake `test_wrapper_redos_linear_time`, and upgrade CI to pinned Node 24 actions with job timeouts and env-bound matrix vars.
+
 ## 0.3.8
 
 - Fix single-snapshot k-anonymity residual differencing in `flow.py` by enforcing independent complementary suppression on observable and unobservable pools.

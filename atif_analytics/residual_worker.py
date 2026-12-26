@@ -59,17 +59,24 @@ def main():
             result=batch_generate(model,tokenizer,tokens,max_tokens=4,verbose=False,sampler=sampler,prefill_batch_size=8,completion_batch_size=16)
             return [decode_answer(r,order) for r in result.texts]
         for line in sys.stdin:
+            req_id=None
             try:
-                texts=json.loads(line); result=[]
+                req=json.loads(line)
+                if not isinstance(req,dict):
+                    raise ValueError("invalid adjudication request")
+                req_id=req.get("req_id")
+                if type(req_id) is not int or req_id<1:
+                    raise ValueError("invalid req_id")
+                texts=req.get("texts"); result=[]
                 if not isinstance(texts,list) or not all(isinstance(t,str) for t in texts):
                     raise ValueError("invalid adjudication batch")
                 for i in range(0,len(texts),16):
                     part=texts[i:i+16]
                     a=classify(part,ORDERS[0]); b=classify(part,ORDERS[1])
                     result.extend(consensus(x,y) for x,y in zip(a,b))
-                proto.write(json.dumps(result,allow_nan=False)+"\n");proto.flush()
+                proto.write(json.dumps({"req_id":req_id,"result":result},allow_nan=False)+"\n");proto.flush()
             except Exception:
-                proto.write(json.dumps({"error":"local adjudicator failed"},allow_nan=False)+"\n");proto.flush()
+                proto.write(json.dumps({"req_id":req_id,"error":"local adjudicator failed"},allow_nan=False)+"\n");proto.flush()
     finally:
         proto.close()
 if __name__=="__main__":main()

@@ -116,7 +116,7 @@ markers count explicit references and recorded model-check invocations.
 
 The paired `atif-analytics/flow-v1` snapshot contains counts of complete observed intervention paths (human intent → capture → recorded action → next human move). These are actual window-level combinations, not products of independently aggregated marginals. Actions are exclusive: `not_observable` for partial capture, `verification_like` for a lexical verification tool marker, `tool_activity` for other recorded tool calls, `response_only` for agent text, and `no_response` when nothing is recorded. A verification-like call is not a verified success. `unknown` means a next input exists but intent was not resolved; `none` means no later human input was retained in that capture. The second flow contains up to the first four human moves of each deduplicated session, with explicit terminal or continuation markers. Neither chart measures causal impact or complete conversation length.
 
-Rare paths are coarsened with default minimum count 5, including a complementary suppression guard; totals reconcile without exposing independent rare cross-tabs. Configuration `semantic.flow_min_count` can increase the threshold. Exact aggregate semantic counts remain separate. Both files have matching metadata and a SHA-256 binding computed over canonical JSON, excluding generation time. The digest checks pairing and integrity; it is not an authenticity signature. [Synthetic flow](examples/synthetic-flow.json) and [paired semantic example](examples/synthetic-semantic-flow.json) contain fictional counts only. Readers must validate the pair before drawing flows. ATIF v2 is not supported by the v1 adapter.
+Rare paths are coarsened with default minimum count 5 across both turn counts and distinct sessions, including an independent observable/unobservable complementary suppression guard; totals reconcile without exposing independent rare cross-tabs. Configuration `semantic.flow_min_count` can increase the threshold. Exact `semantic-v2` aggregate counts (including `by_intent` action marginals required by downstream consumers) remain separate: subtracting released `flow-v1` strata from exact `semantic-v2:by_intent` marginals can recover small (`< k`) pooled `(intent, capture, action)` totals, so `flow-v1` coarsening prevents rare **next-move** cross-tab disclosure rather than hiding `semantic-v2` marginals. Use `atif_analytics.flow.paired_privacy_audit(semantic, flow, projects)` locally to inspect cross-artifact marginal coupling. Both files have matching metadata and a SHA-256 binding computed over canonical JSON, excluding generation time. The digest checks pairing and integrity; it is not an authenticity signature. [Synthetic flow](examples/synthetic-flow.json) and [paired semantic example](examples/synthetic-semantic-flow.json) contain fictional counts only. Readers must validate the pair before drawing flows. ATIF v2 is not supported by the v1 adapter.
 
 ## Public project attribution (opt-in)
 
@@ -288,9 +288,12 @@ python -m atif_analytics refresh --config ~/.config/atif-analytics/config.json -
 ```
 
 The scheduled refresh runs optional semantic analysis after the standard
-aggregate scan. Semantic and flow snapshots publish as one Git commit only
-when `semantic.publish_paired` is explicitly enabled. First run locally without
-`--publish`; review the aggregate pair and coverage before enabling it.
+aggregate scan. When `semantic.publish_paired` is explicitly enabled, the
+lexical public snapshot, semantic snapshot, flow snapshot and any enabled
+project companion publish together in one atomic Git commit; refreshes where
+only coverage file counts changed (such as zero-input sessions) retain the
+existing public snapshot without creating a no-op commit. First run locally
+without `--publish`; review the aggregate pair and coverage before enabling it.
 Incomplete, changed-source or smaller-corpus scans retain the previous pair.
 A private staging cache permits resumption without replacing the last known
 complete pair. Use launchd, a systemd timer or cron to schedule refreshes.

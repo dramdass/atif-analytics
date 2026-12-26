@@ -182,4 +182,69 @@ class TestFlows(unittest.TestCase):
         for flow_rel,sem_rel in (("data/flow-snapshot.json","data/semantic-snapshot.json"),("examples/synthetic-flow.json","examples/synthetic-semantic-flow.json")):
             validate_flow(json.loads((root/flow_rel).read_text()),json.loads((root/sem_rel).read_text()))
 
+    def test_distinct_session_support_enforced_in_intervention_coarsening(self):
+        # 1. A single long session with 6 identical interventions (count=6 >= k=5,
+        #    but sessions=1 < 5) must be pooled, alongside complementary suppression
+        #    on the observable side.
+        long_steps=[]
+        for _ in range(6):
+            long_steps.extend([user("Build this implementation"),agent("done")])
+        rows=[run("single-long",long_steps)]
+        rows+=[run(f"c{i}",[user("Fix the version"),agent("ok",call("pytest"))]) for i in range(6)]
+        rows+=[run(f"h{i}",[user("Freeze the baseline and compare")],{"capture_kind":"human-input-history","partial_capture":True},"Claude History") for i in range(6)]
+        s,sem=snapshot(rows,5)
+        validate_flow(s,sem)
+        paths=s["intervention"]["paths"]
+        # single-long's implementation stratum (1 session) must NOT be released,
+        # and complementary suppression must also absorb the other full stratum
+        # because obs_pooled had only 1 distinct session (<5).
+        self.assertEqual(sum(p["count"] for p in paths if p["capture"]=="full"),0)
+        self.assertEqual(sum(p["count"] for p in paths if p["capture"]=="history_only"),6)
+        self.assertEqual(sum(p["count"] for p in paths if p["capture"]=="suppressed"),12)
+        # 2. A stratum with >=5 distinct sessions where one next_move cell has
+        #    count=5 from only 1 distinct session must suppress next_move labels.
+        #    (6 distinct sessions for implementation/full/response_only: 5 sessions
+        #    have next_move="correction" once each, 1 session repeats next_move="approval" 5 times.)
+        sess_rows=[run(f"s{i}",[user("Build this implementation"),agent("done"),user("Fix the result")]) for i in range(5)]
+        repeat_steps=[]
+        for _ in range(5):
+            repeat_steps.extend([user("Build this implementation"),agent("done"),user("yes")])
+        sess_rows.append(run("repeat-approval",repeat_steps))
+        # Ensure the extra 'correction' turns in sess_rows don't create tiny strata:
+        # s0..s4 end with "Fix the result" (no_response -> none, 5 distinct sessions!).
+        s2,sem2=snapshot(sess_rows,5)
+        validate_flow(s2,sem2)
+        impl_paths=[p for p in s2["intervention"]["paths"] if p["intent"]=="implementation" and p["capture"]=="full" and p["action"]=="response_only"]
+        self.assertEqual(impl_paths,[{"intent":"implementation","capture":"full","action":"response_only","next_move":"suppressed","count":10}])
+
+    def test_paired_privacy_audit_detects_cross_artifact_coupling(self):
+        from pathlib import Path
+        from atif_analytics.flow import paired_privacy_audit
+        from atif_analytics.project import aggregate_projects
+        # Clean dataset where all semantic.by_intent implied strata and project residuals are 0 or >=5.
+        rows=[run(f"s{i}",[user("Build this implementation"),agent("done",call("pytest"))]) for i in range(10)]
+        f_clean,sem_clean=snapshot(rows,5)
+        proj_rows=[{"id":r["id"],"items":[("modelplane" if idx<5 else None,"direct" if idx<5 else None,"implementation","verification_like")]} for idx,r in enumerate(rows)]
+        proj_clean=aggregate_projects(proj_rows,sem_clean,5)
+        audit_clean=paired_privacy_audit(sem_clean,f_clean,proj_clean)
+        self.assertTrue(audit_clean["ok"],audit_clean)
+        self.assertEqual(audit_clean["findings"],[])
+        # Dataset with a small semantic.by_intent cell (2 < 5): audit flags both the exact
+        # semantic.by_intent small cell and the flow/semantic stratum residual.
+        rows_coupled=list(rows)+[run(f"tiny{i}",[user("Fix the version"),agent("reply")]) for i in range(2)]
+        f_coupled,sem_coupled=snapshot(rows_coupled,5)
+        audit_coupled=paired_privacy_audit(sem_coupled,f_coupled)
+        self.assertFalse(audit_coupled["ok"])
+        kinds={x["kind"] for x in audit_coupled["findings"]}
+        self.assertIn("semantic_by_intent_small_cell",kinds)
+        self.assertIn("flow_semantic_stratum_residual",kinds)
+        # Live data snapshots validate cleanly and audit reports zero project residual issues.
+        root=Path(__file__).resolve().parents[1]
+        live_sem=json.loads((root/"data/semantic-snapshot.json").read_text())
+        live_flow=json.loads((root/"data/flow-snapshot.json").read_text())
+        live_proj=json.loads((root/"data/project-snapshot.json").read_text())
+        live_audit=paired_privacy_audit(live_sem,live_flow,live_proj)
+        self.assertFalse(any(x["kind"].startswith("project_") for x in live_audit["findings"]))
+        self.assertTrue(any(x["kind"]=="semantic_by_intent_small_cell" for x in live_audit["findings"]))
+
 if __name__=="__main__":unittest.main()

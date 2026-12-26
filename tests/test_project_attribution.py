@@ -14,26 +14,92 @@ class ProjectTests(unittest.TestCase):
         self.assertIsNone(workspace_project("/work/modelplane-other",self.rules))
         with self.assertRaises(ValueError):compile_projects({"internal/secret":{"aliases":["hidden"],"roots":[]}})
     def test_aggregate_threshold_and_integrity(self):
-        semantic={"classifier":"test","generated_at":"2026-01-01T00:00:00Z","inputs":12,"sessions":6,"coverage":{"discovered":6,"processed":6,"failed":0,"skipped":0,"pending":0}}
-        # Two inputs each from six sessions; five sessions publishable, one rare pooled.
-        rows=[]
+        # 5 modelplane sessions + 1 atif-evals session leaves unattributed_inputs=2 < 5
+        # and only 1 unattributed session -> complementary suppression pools modelplane too.
+        sem_small={"classifier":"test","generated_at":"2026-01-01T00:00:00Z","inputs":12,"sessions":6,"coverage":{"discovered":6,"processed":6,"failed":0,"skipped":0,"pending":0}}
+        rows_small=[]
         for i in range(6):
             project="modelplane" if i<5 else "atif-evals"
+            rows_small.append({"id":str(i),"items":[(project,"direct","implementation","verification_like"),(project,"workspace","question","not_observable")]})
+        suppressed=aggregate_projects(rows_small,sem_small,5)
+        self.assertEqual(suppressed["projects"],[])
+        self.assertEqual(suppressed["unattributed_inputs"],12)
+        validate_project_snapshot(suppressed,sem_small)
+        # With >=5 distinct unattributed/non-disclosed sessions and >=5 inputs in every
+        # residual bin, modelplane is disclosed cleanly.
+        semantic={"classifier":"test","generated_at":"2026-01-01T00:00:00Z","inputs":20,"sessions":10,"coverage":{"discovered":10,"processed":10,"failed":0,"skipped":0,"pending":0}}
+        rows=[]
+        for i in range(10):
+            project="modelplane" if i<5 else "atif-evals"
             rows.append({"id":str(i),"items":[(project,"direct","implementation","verification_like"),(project,"workspace","question","not_observable")]})
-        s=aggregate_projects(rows,semantic,5)
+        s=aggregate_projects(rows,semantic,5,{"modelplane"})
         self.assertEqual(len(s["projects"]),1);self.assertEqual(s["projects"][0]["inputs"],10)
-        self.assertEqual(s["projects"][0]["sessions"],5);self.assertEqual(s["unattributed_inputs"],2)
+        self.assertEqual(s["projects"][0]["sessions"],5);self.assertEqual(s["unattributed_inputs"],10)
         self.assertEqual(s["projects"][0]["direct_inputs"],5)
         self.assertEqual(s["projects"][0]["workspace_inputs"],5)
         self.assertEqual(s["projects"][0]["interventions"],5)
         self.assertEqual(s["projects"][0]["observable"],5)
         self.assertEqual(s["projects"][0]["verification_like"],5)
         validate_project_snapshot(s,semantic)
-        restricted=aggregate_projects(rows,semantic,5,{"atif-evals"})
+        restricted=aggregate_projects(rows,semantic,5,{"nonexistent"})
         self.assertEqual(restricted["projects"],[])
-        self.assertEqual(restricted["unattributed_inputs"],12)
+        self.assertEqual(restricted["unattributed_inputs"],20)
         s["projects"][0]["inputs"]+=1
         with self.assertRaises(ValueError):validate_project_snapshot(s,semantic)
+
+    def test_unattributed_distinct_sessions_and_cross_snapshot_residuals(self):
+        import copy,json
+        from pathlib import Path
+        from atif_analytics.flow import snapshot_digest
+        # 1. unattributed_inputs=6 >= 5 but from only 1 distinct session -> must complementarily suppress project.
+        sem_one_sess={"classifier":"test","generated_at":"2026-01-01T00:00:00Z","inputs":11,"sessions":6,"coverage":{"discovered":6,"processed":6,"failed":0,"skipped":0,"pending":0}}
+        rows_one=[{"id":f"m{i}","items":[("modelplane","direct","implementation","verification_like")]} for i in range(5)]
+        rows_one.append({"id":"u0","items":[(None,None,"question","not_observable")]*6})
+        snap_one=aggregate_projects(rows_one,sem_one_sess,5)
+        self.assertEqual(snap_one["projects"],[])
+        self.assertEqual(snap_one["unattributed_inputs"],11)
+        # 2. validate_project_snapshot rejects forged snapshot with 0 < unattributed_inputs < k.
+        sem_forged={"classifier":"test","generated_at":"2026-01-01T00:00:00Z","inputs":12,"sessions":6,"coverage":{"discovered":6,"processed":6,"failed":0,"skipped":0,"pending":0}}
+        valid_rows=[{"id":f"m{i}","items":[("modelplane","direct","implementation","verification_like")]} for i in range(5)]
+        sem_exact={"classifier":"test","generated_at":"2026-01-01T00:00:00Z","inputs":5,"sessions":5,"coverage":{"discovered":5,"processed":5,"failed":0,"skipped":0,"pending":0}}
+        base=aggregate_projects(valid_rows,sem_exact,5)
+        forged=copy.deepcopy(base)
+        forged["inputs"]=7;forged["sessions"]=6;forged["unattributed_inputs"]=2
+        forged["snapshot_digest"]=snapshot_digest(forged)
+        with self.assertRaises(ValueError):
+            validate_project_snapshot(forged)
+        # 3. Cross-snapshot semantic residual < k withholds nested (i, o, v) in aggregate_projects
+        #    and is rejected by validate_project_snapshot(snap, semantic).
+        from atif_analytics.semantic import aggregate_semantic
+        from test_flows import run,user,agent,call
+        # 5 modelplane sessions (1 intervention/verification_like each) + 5 unattributed sessions
+        # where only 2 have an intervention/verification_like and 3 are non-intervention questions.
+        # Unattributed pool has 5 distinct sessions & 5 inputs, so row itself discloses,
+        # but semantic residual interventions=2 < 5, so nested (i, o, v) MUST be withheld to None!
+        sem_recs=[run(f"m{i}",[user("Build this implementation"),agent("ok",call("pytest"))]) for i in range(5)]
+        sem_recs+=[run(f"ui{i}",[user("Build this implementation"),agent("ok",call("pytest"))]) for i in range(2)]
+        sem_recs+=[run(f"uq{i}",[user("What is this?"),agent("reply")]) for i in range(3)]
+        full_sem=aggregate_semantic(sem_recs,{"discovered":10,"processed":10})
+        proj_recs=[{"id":sem_recs[i]["id"],"items":[("modelplane","direct","implementation","verification_like")]} for i in range(5)]
+        proj_recs+=[{"id":sem_recs[5+i]["id"],"items":[(None,None,"implementation","verification_like")]} for i in range(2)]
+        proj_recs+=[{"id":sem_recs[7+i]["id"],"items":[(None,None,"question","response_only")]} for i in range(3)]
+        proj_snap=aggregate_projects(proj_recs,full_sem,5)
+        self.assertEqual(len(proj_snap["projects"]),1)
+        self.assertIsNone(proj_snap["projects"][0]["interventions"])
+        self.assertIsNone(proj_snap["projects"][0]["observable"])
+        self.assertIsNone(proj_snap["projects"][0]["verification_like"])
+        validate_project_snapshot(proj_snap,full_sem)
+        # Forging disclosed i=o=v=5 against full_sem (where semantic total is 7 -> residual=2 < 5) must fail validation.
+        forged_res=copy.deepcopy(proj_snap)
+        forged_res["projects"][0].update(interventions=5,observable=5,verification_like=5)
+        forged_res["snapshot_digest"]=snapshot_digest(forged_res)
+        with self.assertRaises(ValueError):
+            validate_project_snapshot(forged_res,full_sem)
+        # 4. Live checked-in project-snapshot.json + semantic-snapshot.json pass cross-snapshot validation.
+        root=Path(__file__).resolve().parents[1]
+        live_sem=json.loads((root/"data/semantic-snapshot.json").read_text())
+        live_proj=json.loads((root/"data/project-snapshot.json").read_text())
+        validate_project_snapshot(live_proj,live_sem)
 if __name__=="__main__":unittest.main()
 
 class ProjectPublicationTests(unittest.TestCase):
@@ -110,10 +176,40 @@ class ProjectPublicationTests(unittest.TestCase):
         r["inputs"]+=60;r["sessions"]+=5;r["direct_inputs"]+=30;r["workspace_inputs"]+=30
         emerged_batch["projects"].append({"id":"emerged","inputs":15,"sessions":5,"direct_inputs":15,"workspace_inputs":0,"interventions":None,"observable":None,"verification_like":None})
         self.assertFalse(public_project_update_safe(baseline,emerged_batch))
-        # Unchanged project rows with new unattributed inputs remain safe.
-        unattr_only=copy.deepcopy(baseline)
-        unattr_only["sessions"]=101;unattr_only["inputs"]=1002;unattr_only["unattributed_inputs"]=402
-        self.assertTrue(public_project_update_safe(baseline,unattr_only))
+        # Unchanged project rows with small unattributed/session delta (<k) MUST be rejected.
+        unattr_small=copy.deepcopy(baseline)
+        unattr_small["sessions"]=101;unattr_small["inputs"]=1002;unattr_small["unattributed_inputs"]=402
+        self.assertFalse(public_project_update_safe(baseline,unattr_small))
+        # Large unattributed_inputs delta (>=k) with small sessions delta (1 < k) MUST still be rejected.
+        unattr_small_sess=copy.deepcopy(baseline)
+        unattr_small_sess["sessions"]=101;unattr_small_sess["inputs"]=1010;unattr_small_sess["unattributed_inputs"]=410
+        self.assertFalse(public_project_update_safe(baseline,unattr_small_sess))
+        # Unchanged project rows with >=k unattributed_inputs and >=k sessions (or 0 session change) are safe.
+        unattr_batched=copy.deepcopy(baseline)
+        unattr_batched["sessions"]=105;unattr_batched["inputs"]=1005;unattr_batched["unattributed_inputs"]=405
+        self.assertTrue(public_project_update_safe(baseline,unattr_batched))
+        unattr_same_sess=copy.deepcopy(baseline)
+        unattr_same_sess["inputs"]=1005;unattr_same_sess["unattributed_inputs"]=405
+        self.assertTrue(public_project_update_safe(baseline,unattr_same_sess))
+
+    def test_int_to_none_suppression_flip_on_changed_row_rejected(self):
+        import copy
+        from atif_analytics.project import public_project_update_safe
+        baseline={
+            "inputs":100,"sessions":20,"unattributed_inputs":75,
+            "privacy":{"min_sessions":5},
+            "projects":[{"id":"example","inputs":25,"sessions":6,"direct_inputs":25,"workspace_inputs":0,"interventions":None,"observable":None,"verification_like":None}],
+        }
+        # Row gains +5 sessions and +6 inputs, causing workspace_inputs to flip 0 -> 1..k-1
+        # and (direct_inputs, workspace_inputs) to flip int -> None: MUST be rejected.
+        flipped=copy.deepcopy(baseline)
+        flipped["inputs"]=106;flipped["sessions"]=25
+        flipped["projects"][0].update(inputs=31,sessions=11,direct_inputs=None,workspace_inputs=None)
+        self.assertFalse(public_project_update_safe(baseline,flipped))
+        # Pure policy redaction (row inputs & sessions unchanged, int -> None only) remains allowed.
+        redacted=copy.deepcopy(baseline)
+        redacted["projects"][0].update(direct_inputs=None,workspace_inputs=None)
+        self.assertTrue(public_project_update_safe(baseline,redacted))
 
     def test_refresh_projects_acquires_semantic_lock_and_forwards_max_bytes(self):
         import fcntl,json,tempfile

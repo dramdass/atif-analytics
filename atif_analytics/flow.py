@@ -4,7 +4,7 @@ A path describes recorded events, never a causal outcome or passing check.
 No raw messages, session identifiers, tool arguments, or paths leave this module.
 """
 from __future__ import annotations
-from collections import Counter
+from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 import re
@@ -46,17 +46,19 @@ def record_paths(capture, moves, actions):
     }
 
 
-def _coarsen_interventions(counts,k):
+def _coarsen_interventions(counts,k,*,stratum_sessions=None,path_sessions=None):
     """Whole-stratum suppression prevents rare next-label subtraction.
 
     The previously published semantic-v2 action margins are exact. If any
-    next-move bin is small, release only that stratum's total, so subtracting
-    its released paths from its known total cannot identify a rare next bin.
-    Tiny strata are pooled without their labels. Complementary suppression is
-    enforced independently for observable (capture=="full") and unobservable
-    (capture!="full") pools so subtracting known paths from intervention.observable
-    or total-observable cannot isolate a rare residual. Only a whole-population
-    side total or whole-population pool may remain <k.
+    next-move bin is small (fewer than k turns or fewer than k distinct
+    sessions), release only that stratum's total, so subtracting its released
+    paths from its known total cannot identify a rare next bin. Tiny strata
+    (<k turns or <k distinct sessions) are pooled without their labels.
+    Complementary suppression is enforced independently for observable
+    (capture=="full") and unobservable (capture!="full") pools so subtracting
+    known paths from intervention.observable or total-observable cannot isolate
+    a rare residual. Only a whole-population side total or whole-population
+    pool may remain <k.
     """
     strata={}
     for (intent,capture,action,nxt),n in sorted(counts.items()):
@@ -64,12 +66,19 @@ def _coarsen_interventions(counts,k):
     released={}
     obs_pooled=0
     unobs_pooled=0
+    obs_pooled_sessions=set()
+    unobs_pooled_sessions=set()
     for key,ns in strata.items():
         total=sum(ns.values())
-        if total<k:
-            if key[1]=="full":obs_pooled+=total
-            else:unobs_pooled+=total
-        elif any(n<k for n in ns.values()):
+        s_count=len(stratum_sessions.get(key,())) if stratum_sessions is not None else total
+        if total<k or s_count<k:
+            if key[1]=="full":
+                obs_pooled+=total
+                if stratum_sessions is not None:obs_pooled_sessions.update(stratum_sessions.get(key,()))
+            else:
+                unobs_pooled+=total
+                if stratum_sessions is not None:unobs_pooled_sessions.update(stratum_sessions.get(key,()))
+        elif any(n<k or (path_sessions is not None and len(path_sessions.get((key,nxt),()))<k) for nxt,n in ns.items()):
             released[key]={SUPPRESSED:total}
         else:
             released[key]=ns
@@ -79,17 +88,25 @@ def _coarsen_interventions(counts,k):
         if not candidates:return False
         key=min(candidates,key=lambda q:(sum(released[q].values()),q))
         n=sum(released.pop(key).values())
-        if key[1]=="full":obs_pooled+=n
-        else:unobs_pooled+=n
+        if key[1]=="full":
+            obs_pooled+=n
+            if stratum_sessions is not None:obs_pooled_sessions.update(stratum_sessions.get(key,()))
+        else:
+            unobs_pooled+=n
+            if stratum_sessions is not None:unobs_pooled_sessions.update(stratum_sessions.get(key,()))
         return True
+    def _pool_small(count_val,sess_set):
+        if count_val<=0:return False
+        if count_val<k:return True
+        return stratum_sessions is not None and len(sess_set)<k
     changed=True
     while changed:
         changed=False
-        if 0<obs_pooled<k and _pop_smallest(lambda q:q[1]=="full"):
+        if _pool_small(obs_pooled,obs_pooled_sessions) and _pop_smallest(lambda q:q[1]=="full"):
             changed=True
-        if 0<unobs_pooled<k and _pop_smallest(lambda q:q[1]!="full"):
+        if _pool_small(unobs_pooled,unobs_pooled_sessions) and _pop_smallest(lambda q:q[1]!="full"):
             changed=True
-        if 0<obs_pooled+unobs_pooled<k and _pop_smallest(lambda q:True):
+        if _pool_small(obs_pooled+unobs_pooled,obs_pooled_sessions|unobs_pooled_sessions) and _pop_smallest(lambda q:True):
             changed=True
     pooled=obs_pooled+unobs_pooled
     paths=[{"intent":key[0],"capture":key[1],"action":key[2],
@@ -142,6 +159,7 @@ def aggregate_flow(records,semantic,k=MIN_COUNT):
     """
     if type(k) is not int or k<2:raise ValueError("minimum count >=2 required")
     ic=Counter();tc=Counter();quality=Counter();inputs=0;sessions=0;observable=0
+    stratum_sessions=defaultdict(set);path_sessions=defaultdict(set)
     # Test direct callers and integration: already chosen records must have
     # distinct stable private identities. A duplicate is never counted twice.
     identities=set()
@@ -173,6 +191,8 @@ def aggregate_flow(records,semantic,k=MIN_COUNT):
         for (m,cap,act,nxt),n in local.items():
             by_intent[m]+=n;by_action[(m,act)]+=n
             if cap=="full":observable+=n
+            stratum_sessions[(m,cap,act)].add(identity)
+            path_sessions[((m,cap,act),nxt)].add(identity)
         for m in INTERVENTION_INTENTS:
             if by_intent[m]!=r["intents"].get(m,0):raise ValueError("intent margin mismatch")
             legacy=r["by_intent"][m]
@@ -188,7 +208,7 @@ def aggregate_flow(records,semantic,k=MIN_COUNT):
     out={"schema":SCHEMA,"classifier":semantic["classifier"],"generated_at":semantic["generated_at"],
         "inputs":inputs,"sessions":sessions,"coverage":dict(semantic["coverage"]),"privacy":{"min_count":k},
         "intent_resolution":{key:quality[key] for key in QUALITY},"semantic_digest":semantic_digest(semantic),
-        "intervention":{"total":total,"observable":observable,"paths":_coarsen_interventions(ic,k)},
+        "intervention":{"total":total,"observable":observable,"paths":_coarsen_interventions(ic,k,stratum_sessions=stratum_sessions,path_sessions=path_sessions)},
         "trajectories":{"total":sessions,"max_inputs":MAX_INPUTS,"paths":_coarsen_trajectories(tc,k)}}
     out["snapshot_digest"]=snapshot_digest(out)
     return validate_flow(out,semantic=semantic)
@@ -257,3 +277,73 @@ def validate_flow(s,semantic=None):
         req(q["explicit_other"]+q["abstained"]==semantic["intents"]["other"])
     req(s["snapshot_digest"]==snapshot_digest(s))
     return s
+
+
+def paired_privacy_audit(semantic,flow,projects=None):
+    """Audit cross-artifact privacy coupling across semantic-v2, flow-v1, and projects-v2.
+
+    Validates paired digests and flags:
+    - exact semantic.by_intent implied (intent, capture, action) strata with 0 < count < k,
+    - flow/semantic stratum residuals (semantic implied minus flow released) with 0 < residual < k,
+    - small intent_resolution sub-counts splitting semantic.intents.other,
+    - optional project companion unattributed or cross-snapshot residuals with 0 < residual < k_proj.
+    """
+    from .semantic import validate_semantic
+    validate_semantic(semantic)
+    validate_flow(flow,semantic=semantic)
+    k=flow["privacy"]["min_count"]
+    findings=[]
+    flow_strata=Counter()
+    for p in flow["intervention"]["paths"]:
+        if p["capture"]!=SUPPRESSED:
+            flow_strata[(p["intent"],p["capture"],p["action"])]+=p["count"]
+    for intent in INTERVENTION_INTENTS:
+        row=semantic["by_intent"][intent]
+        implied=(
+            ("full","verification_like",row["verification_activity"]),
+            ("full","tool_activity",row["tool_activity"]-row["verification_activity"]),
+            ("full","response_only",row["response_only"]),
+            ("full","no_response",row["no_response"]),
+            ("history_only","not_observable",row["history_only"]),
+            ("message_only","not_observable",row["message_only"]),
+        )
+        for capture,action,val in implied:
+            if 0<val<k:
+                findings.append({"kind":"semantic_by_intent_small_cell","intent":intent,"capture":capture,"action":action,"count":val,"threshold":k})
+            res=val-flow_strata[(intent,capture,action)]
+            if 0<res<k:
+                findings.append({"kind":"flow_semantic_stratum_residual","intent":intent,"capture":capture,"action":action,"residual":res,"threshold":k})
+    q=flow["intent_resolution"]
+    if q["explicit_other"]>0 and q["abstained"]>0:
+        for field in ("explicit_other","abstained"):
+            if 0<q[field]<k:
+                findings.append({"kind":"flow_intent_resolution_small_cell","field":field,"count":q[field],"threshold":k})
+    if projects is not None:
+        from .project import validate_project_snapshot
+        validate_project_snapshot(projects)
+        if not (all(projects[key]==semantic[key] for key in ("classifier","generated_at","inputs","sessions","coverage"))
+                and projects["semantic_digest"]==semantic_digest(semantic)):
+            raise ValueError("projects and semantic snapshots do not match")
+        kp=projects["privacy"]["min_sessions"]
+        if projects["projects"] and 0<projects["unattributed_inputs"]<kp:
+            findings.append({"kind":"project_unattributed_small_residual","count":projects["unattributed_inputs"],"threshold":kp})
+        disclosed=[r for r in projects["projects"] if r["interventions"] is not None]
+        if disclosed:
+            sem_i=sum(semantic["intents"][m] for m in INTERVENTION_INTENTS)
+            sem_o=sum(semantic["followthrough"][m] for m in ("tool_activity","response_only","no_response"))
+            sem_v=semantic["followthrough"]["verification_activity"]
+            res_in=semantic["inputs"]-sum(r["inputs"] for r in disclosed)
+            res_i=sem_i-sum(r["interventions"] for r in disclosed)
+            res_o=sem_o-sum(r["observable"] for r in disclosed)
+            res_v=sem_v-sum(r["verification_like"] for r in disclosed)
+            for metric,val in (
+                ("interventions",res_i),
+                ("observable",res_o),
+                ("verification_like",res_v),
+                ("unobserved_interventions",res_i-res_o),
+                ("other_observable",res_o-res_v),
+                ("nonintervention_residual",res_in-res_i),
+            ):
+                if 0<val<kp:
+                    findings.append({"kind":"project_semantic_small_residual","metric":metric,"residual":val,"threshold":kp})
+    return {"ok":not findings,"min_count":k,"findings":findings}

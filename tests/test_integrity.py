@@ -195,4 +195,89 @@ class IntegrityTests(unittest.TestCase):
             ).strip()
             self.assertEqual(out,"True",mod)
 
+    def test_publish_ownership_check_gh_timeout_and_refresh_lock_scope(self):
+        import fcntl,io,sys
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+        from atif_analytics.cli import main,publish
+        from atif_analytics.core import aggregate,summarize_trajectory
+        from atif_analytics.safe_io import open_lock_file
+        rec=summarize_trajectory({"schema_version":"ATIF-v1.8","trajectory_id":"id1","steps":[{"source":"user","step_id":1,"message":"Build a prototype"}]},"ATIF")
+        snap=aggregate([rec],{"discovered":1,"processed":1})
+        # 1. cli.publish() verifies remote["owner"]["login"] == user before any PUT and sets timeout=60.
+        timeouts=[]
+        def fake_co(cmd,**kwargs):
+            timeouts.append(kwargs.get("timeout"))
+            return "tok"
+        def fake_mismatch(cmd,**kwargs):
+            timeouts.append(kwargs.get("timeout"))
+            if cmd[2]=="user":return SimpleNamespace(returncode=0,stdout=json.dumps({"login":"user"}),stderr="")
+            if cmd[2]=="repos/user/repo":return SimpleNamespace(returncode=0,stdout=json.dumps({"owner":{"login":"other"}}),stderr="")
+            raise AssertionError("must not issue PUT after ownership mismatch")
+        with patch("atif_analytics.cli.subprocess.check_output",side_effect=fake_co),patch("atif_analytics.cli.subprocess.run",side_effect=fake_mismatch):
+            with self.assertRaisesRegex(ValueError,"ownership"):
+                publish(snap,"user/repo","user")
+        self.assertTrue(timeouts and all(t==60 for t in timeouts))
+        # 2. Non-paired `refresh --publish` holds refresh.lock exclusively across publish().
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);a=p/"a.json";fixture(a,"a");state=p/"state";cfg=p/"config.json"
+            cfg.write_text(json.dumps({
+                "state_dir":str(state),
+                "sources":[{"format":"atif","harness":"ATIF","globs":[str(a)]}],
+                "publish":{"repo":"user/repo","user":"user"},
+            }))
+            lock_held=[]
+            def spy_publish(s,r,u):
+                with open_lock_file(state/"refresh.lock") as probe:
+                    try:
+                        fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        lock_held.append(False)
+                    except BlockingIOError:
+                        lock_held.append(True)
+                return "published aggregate snapshot"
+            with patch.object(sys,"argv",["atif-analytics","refresh","--config",str(cfg),"--limit","10","--publish"]), \
+                 patch("atif_analytics.cli.publish",side_effect=spy_publish), \
+                 redirect_stdout(io.StringIO()):
+                main()
+            self.assertEqual(lock_held,[True])
+
+    def test_safe_io_fifo_lock_nan_json_and_fail_closed_symlink_check(self):
+        import os,time
+        from atif_analytics.safe_io import has_symlink_under,open_lock_file,read_regular_json
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)
+            # 1. FIFO at lock path fails immediately (non-blocking), both without and with a reader!
+            fifo=p/"refresh.lock"
+            os.mkfifo(fifo)
+            t0=time.monotonic()
+            with self.assertRaises(OSError):
+                open_lock_file(fifo)
+            self.assertLess(time.monotonic()-t0,1.0)
+            r_fd=os.open(os.fspath(fifo),os.O_RDONLY|os.O_NONBLOCK)
+            try:
+                t0=time.monotonic()
+                with self.assertRaises(OSError):
+                    open_lock_file(fifo)
+                self.assertLess(time.monotonic()-t0,1.0)
+            finally:
+                os.close(r_fd)
+            # 2. Pre-existing 0o644 regular lock file is tightened to 0o600 via fchmod.
+            reg_lock=p/"reg.lock"
+            reg_lock.write_text("")
+            os.chmod(reg_lock,0o644)
+            with open_lock_file(reg_lock):
+                self.assertEqual(reg_lock.stat().st_mode&0o777,0o600)
+            # 3. read_regular_json rejects NaN, Infinity, -Infinity.
+            for bad in ('{"x": NaN}','{"x": Infinity}','{"x": -Infinity}'):
+                jf=p/"bad.json"
+                jf.write_text(bad)
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    read_regular_json(jf)
+            # 4. has_symlink_under fails closed (True) when path is outside base.
+            base=p/"base";base.mkdir()
+            outside=p/"outside.json";outside.write_text("{}")
+            inside=base/"inside.json";inside.write_text("{}")
+            self.assertFalse(has_symlink_under(inside,base))
+            self.assertTrue(has_symlink_under(outside,base))
+
 if __name__=="__main__":unittest.main()
