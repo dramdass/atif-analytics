@@ -59,4 +59,96 @@ class RunnerTests(unittest.TestCase):
             with patch("atif_analytics.semantic_runner.subprocess.check_output",side_effect=AssertionError("network must not run")):
                 self.assertEqual(publish_semantic(s,"user/repo","user",None),"matching flow snapshot unavailable; public snapshot retained")
 
+    def test_settle_seconds_skips_active_files_across_scans_and_keeps_mutation_guard(self):
+        import os,time
+        from atif_analytics.cli import refresh
+        from atif_analytics.project import refresh_projects
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d);state=d/"state";cfg=d/"config.json"
+            old_ts=time.time()-300
+            settled=[]
+            for i in range(5):
+                f=d/f"s{i}.json"
+                run_file(f,f"s{i}","Build Example Project prototype")
+                os.utime(f,(old_ts,old_ts))
+                settled.append(f)
+            active_file=d/"live.json"
+            run_file(active_file,"live","Active transcript mutating now")
+            config={
+                "state_dir":str(state),
+                "settle_seconds":60,
+                "sources":[{"format":"atif","harness":"ATIF","globs":[str(d/"*.json")]}],
+                "semantic":{"python":"fixture"},
+                "projects":{"public":{"example-project":{"aliases":["Example Project"]}},"publish_ids":["example-project"]},
+            }
+            write(cfg,config)
+            # Active file mutating mid-scan must not evict settled files or livelock.
+            orig_traj=__import__("atif_analytics.adapters",fromlist=["trajectories"]).trajectories
+            def mutate_active(path,fmt):
+                run_file(active_file,"live","Active transcript still mutating")
+                yield from orig_traj(path,fmt)
+            with patch("atif_analytics.cli.trajectories",mutate_active):
+                lex=refresh(cfg,10)
+            self.assertEqual(lex["coverage"]["pending"],0)
+            self.assertEqual(lex["inputs"],5)
+            with patch("atif_analytics.semantic_runner.EmbedClient",Fake),patch("atif_analytics.semantic_runner.trajectories",mutate_active):
+                sem=refresh_semantic(cfg,10)
+            self.assertEqual(sem["coverage"]["pending"],0)
+            self.assertEqual(sem["inputs"],5)
+            self.assertIsNotNone(read_ready_flow(state,sem))
+            proj=refresh_projects(config,sem)
+            self.assertEqual(proj["projects"][0]["sessions"],5)
+            # Negative control: a settled file that mutates mid-scan MUST still be caught.
+            def mutate_settled(path,fmt):
+                yield from orig_traj(path,fmt)
+                if path==settled[0].resolve():
+                    run_file(settled[0],"s0","Mutated mid-scan")
+            with patch("atif_analytics.semantic_runner.EmbedClient",Fake),patch("atif_analytics.semantic_runner.trajectories",mutate_settled):
+                # Force re-processing of settled[0] by touching it earlier within settled window.
+                os.utime(settled[0],(old_ts+10,old_ts+10))
+                raced=refresh_semantic(cfg,10)
+            self.assertGreater(raced["coverage"]["pending"],0)
+            self.assertEqual(json.loads((state/"semantic-snapshot.json").read_text()),sem)
+
+    def test_run_semantic_status_order_and_paired_publish_gate(self):
+        import io,sys
+        from contextlib import redirect_stdout
+        from atif_analytics.cli import main,run_semantic
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d);state=d/"state";a=d/"a.json";b=d/"b.json";run_file(a,"a");run_file(b,"b")
+            cfg=d/"config.json"
+            write(cfg,{
+                "state_dir":str(state),
+                "sources":[{"format":"atif","harness":"ATIF","globs":[str(a),str(b)]}],
+                "publish":{"repo":"user/repo","user":"user"},
+                "semantic":{"enabled":True,"python":"fixture","publish_paired":True},
+                "projects":{"publish":True,"public":{"example":{"aliases":["prototype"]}},"publish_ids":["example"]},
+            })
+            # Incomplete semantic scan with projects.publish=True reports incomplete semantic scan,
+            # NOT the misleading "matching project aggregate unavailable" message.
+            buf=io.StringIO()
+            with patch("atif_analytics.semantic_runner.EmbedClient",Fake),patch("atif_analytics.semantic_runner.publish_semantic",side_effect=AssertionError("must not publish")),redirect_stdout(buf):
+                msg=run_semantic(str(cfg),1,True)
+            self.assertEqual(msg,"incomplete semantic scan; public snapshot retained")
+            self.assertIn("incomplete semantic scan; public snapshot retained",buf.getvalue())
+            self.assertNotIn("matching project aggregate unavailable",buf.getvalue())
+            # Paired gate in `refresh --publish`: when semantic is incomplete, lexical publish must not drift ahead.
+            buf=io.StringIO()
+            with patch.object(sys,"argv",["atif-analytics","refresh","--config",str(cfg),"--limit","2","--publish"]), \
+                 patch("atif_analytics.cli.publish",side_effect=AssertionError("lexical publish must wait for paired semantic")), \
+                 patch("atif_analytics.semantic_runner.EmbedClient",Fake), \
+                 patch("atif_analytics.semantic_runner.refresh_semantic",return_value={"inputs":1,"sessions":1,"coverage":{"discovered":2,"processed":1,"failed":0,"skipped":0,"pending":1}}), \
+                 redirect_stdout(buf):
+                main()
+            self.assertIn("incomplete semantic scan; public snapshot retained",buf.getvalue())
+            self.assertIn("paired semantic snapshot not ready; public snapshot retained",buf.getvalue())
+            # When paired semantic publishes (or is unchanged), lexical publish runs.
+            called=[]
+            with patch.object(sys,"argv",["atif-analytics","refresh","--config",str(cfg),"--limit","2","--publish"]), \
+                 patch("atif_analytics.cli.publish",side_effect=lambda s,r,u:(called.append((r,u)),"published aggregate snapshot")[1]), \
+                 patch("atif_analytics.cli.run_semantic",return_value="published paired semantic and flow aggregates"), \
+                 redirect_stdout(io.StringIO()):
+                main()
+            self.assertEqual(called,[("user/repo","user")])
+
 if __name__=="__main__":unittest.main()

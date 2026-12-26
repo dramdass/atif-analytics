@@ -10,7 +10,8 @@ from __future__ import annotations
 import hashlib,json,os,fcntl
 from pathlib import Path
 from .core import human_text,text_part
-from .semantic import CLASSIFIER,SEMANTIC_TOPICS,RESOLUTION,EmbedClient,ResidualClient,analyze_run
+from .safe_io import ensure_private_dir,open_lock_file,read_regular_json
+from .semantic import CLASSIFIER,SEMANTIC_TOPICS,RESOLUTION,EmbedClient,ResidualClient,analyze_run,compile_private_aliases
 from .adapters import trajectories
 
 
@@ -70,14 +71,14 @@ def export_review(config_path,output,n=40,diagnostic=20,seed="atif-topic-review-
     from .cli import expand_sources,atomic,file_fingerprint
     from .semantic_runner import cache_identity,CACHE_CONTRACT
     from .semantic import dedup_semantic
-    cfg=json.loads(Path(config_path).expanduser().read_text())
-    state=Path(cfg["state_dir"]).expanduser().resolve()
+    cfg=read_regular_json(Path(config_path).expanduser(),follow_symlinks=True)
+    state=ensure_private_dir(Path(cfg["state_dir"]).expanduser()).resolve()
     output=Path(output).expanduser().resolve()
     # Raw review windows must stay under the explicit local private state.
     if output.parent!=state or output.exists():raise ValueError("choose a new directory directly inside the private state directory")
-    with (state/"semantic.lock").open("a") as lock:
+    with open_lock_file(state/"semantic.lock") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        cache_path=state/"semantic-cache.json";cache=json.loads(cache_path.read_text())
+        cache_path=state/"semantic-cache.json";cache=read_regular_json(cache_path)
         if cache.get("classifier")!=CLASSIFIER or cache.get("contract")!=CACHE_CONTRACT or cache.get("cache_identity")!=cache_identity(cfg["semantic"]):raise ValueError("refresh semantic analytics before sampling")
         sources={(str(p),fmt,h):p for p,fmt,h in expand_sources(cfg)}
         entries=sorted(cache["entries"].items())
@@ -99,7 +100,7 @@ def export_review(config_path,output,n=40,diagnostic=20,seed="atif-topic-review-
         wanted={sid for sid,_ in rep}|set(diagnostic_sessions)
         by_source={}
         for sid in wanted:by_source.setdefault(best[sid][0],set()).add(sid)
-        embedding=None;residual=None;items=[];diag=[];seen=set()
+        embedding=None;residual=None;compiled=None;items=[];diag=[];seen=set()
         try:
             for key,ids in by_source.items():
                 src,fmt,h=key.split("\0")
@@ -115,12 +116,13 @@ def export_review(config_path,output,n=40,diagnostic=20,seed="atif-topic-review-
                     if index is None:
                         if embedding is None:
                             opts=cfg["semantic"];embedding=EmbedClient(opts["python"])
+                            compiled=compile_private_aliases(opts.get("topic_aliases"))
                             ro=opts.get("residual",{})
                             if ro.get("enabled"):residual=ResidualClient(ro["python"],ro["model_path"])
                         # Older aggregate-only caches can replay a selected
                         # session, but only accept it if published predictions
                         # are reproducible at the aggregate level.
-                        replay=analyze_run(obj,h,embedding,residual)
+                        replay=analyze_run(obj,h,embedding,residual,private_aliases=compiled)
                         if not replay or any(record[k]!=replay[k] for k in ("inputs","topics","resolution")):
                             raise ValueError("prediction replay drift; refresh with turn indexes before exporting")
                         index=replay["turn_index"];record["turn_index"]=index

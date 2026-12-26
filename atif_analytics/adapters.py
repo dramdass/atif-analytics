@@ -1,20 +1,27 @@
 """Canonical ATIF adapters. Vendor files are local inputs, never public outputs."""
 import json
+import os
+import stat
 import tempfile
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
+from .safe_io import DEFAULT_MAX_FILE_BYTES, open_regular_fd, read_regular_json, read_regular_text
+
 FORMATS=("atif","claude-history","claude-session","claude-stream","codex-session","pi-session","gemini-session","antigravity-transcript","otel","openai-chat","inspect-log","harbor-job")
 
-def antigravity(path):
+def antigravity(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES):
     """Project the documented transcript.jsonl, only explicit human/user and model steps.
 
     This is a human-input-preserving ATIF projection, not a lossless tool-trace export.
     Prefer complete ATIF or OpenInference OTLP exports when available.
     """
+    path = Path(path)
     steps=[]
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in read_regular_text(path, max_bytes=max_bytes).splitlines():
         if not line.strip():continue
         e=json.loads(line)
         if not isinstance(e,dict):continue
@@ -29,28 +36,35 @@ def antigravity(path):
     sid=path.parents[2].name if len(path.parents)>2 and path.name=="transcript.jsonl" else path.stem
     return {"schema_version":"ATIF-v1.8","trajectory_id":sid,"agent":{"name":"antigravity","version":"unknown"},"extra":{"capture_kind":"message-projection","partial_capture":True},"steps":steps}
 
-def claude_history(path):
+def claude_history(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES):
     """Project local interactive history into user-only trajectories; never expand paste bodies."""
     sessions=defaultdict(list)
-    with path.open(encoding="utf-8") as f:
-        for line in f:
-            try:
-                row=json.loads(line)
-                sid=row.get("sessionId")
-                msg=row.get("display")
-                if not isinstance(sid,str) or not sid or not isinstance(msg,str) or not msg.strip():continue
-                step={"source":"user","message":msg}
-                ms=row.get("timestamp")
-                if isinstance(ms,(int,float)):
-                    try:step["timestamp"]=datetime.fromtimestamp(ms/1000,timezone.utc).isoformat()
-                    except (ValueError,OverflowError,OSError):pass
-                sessions[sid].append(step)
-            except (ValueError,AttributeError):continue
+    for line in read_regular_text(path, max_bytes=max_bytes).splitlines():
+        try:
+            row=json.loads(line)
+            sid=row.get("sessionId")
+            msg=row.get("display")
+            if not isinstance(sid,str) or not sid or not isinstance(msg,str) or not msg.strip():continue
+            step={"source":"user","message":msg}
+            ms=row.get("timestamp")
+            if isinstance(ms,(int,float)):
+                try:step["timestamp"]=datetime.fromtimestamp(ms/1000,timezone.utc).isoformat()
+                except (ValueError,OverflowError,OSError):pass
+            sessions[sid].append(step)
+        except (ValueError,AttributeError):continue
     for sid,steps in sessions.items():
         for i,step in enumerate(steps,1):step["step_id"]=i
         yield {"schema_version":"ATIF-v1.8","trajectory_id":sid,"agent":{"name":"claude-history","version":"unknown"},"extra":{"capture_kind":"human-input-history","partial_capture":True},"steps":steps}
 
-def trajectories(path,fmt):
+def trajectories(path,fmt,*,max_bytes=DEFAULT_MAX_FILE_BYTES):
+    path=Path(path)
+    if fmt=="harbor-job":
+        st=os.lstat(path)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise ValueError("harbor-job must be a non-symlink directory")
+    elif fmt!="atif":
+        fd,_=open_regular_fd(path,max_bytes=max_bytes)
+        os.close(fd)
     # ATIF-evals owns normalization. Its in-memory API avoids copying raw
     # converted trajectories to temporary files. Keep direct ATIF standalone.
     if fmt!="atif":
@@ -64,16 +78,16 @@ def trajectories(path,fmt):
                     yield t.model_dump(mode="json",exclude_none=True)
                 return
     if fmt=="claude-history":
-        yield from claude_history(path);return
+        yield from claude_history(path,max_bytes=max_bytes);return
     if fmt=="atif":
-        if Path(path).name.endswith((".atif.jsonl",".atif-e.jsonl",".atif.jsonl.gz",".atif-e.jsonl.gz")):
+        if path.name.endswith((".atif.jsonl",".atif-e.jsonl",".atif.jsonl.gz",".atif-e.jsonl.gz")):
             raise ValueError("ATIF v2 is not supported; provide an ATIF v1 snapshot")
         from .core import validate_trajectory_shape
-        obj=json.loads(path.read_text(encoding="utf-8"))
+        obj=read_regular_json(path,max_bytes=max_bytes)
         validate_trajectory_shape(obj)
         yield obj;return
     if fmt=="antigravity-transcript":
-        yield antigravity(path);return
+        yield antigravity(path,max_bytes=max_bytes);return
     if fmt=="gemini-session":
         # Use the same Harbor converter pinned by atif-evals (supports Gemini JSON and JSONL).
         from harbor.agents.installed.gemini_cli import GeminiCli
@@ -89,4 +103,4 @@ def trajectories(path,fmt):
     # atif-evals converters are canonical. Temporary ATIF is not retained by default.
     with tempfile.TemporaryDirectory() as tmp:
         for out in convert(path,fmt,Path(tmp)):
-            yield json.loads(out.read_text(encoding="utf-8"))
+            yield read_regular_json(out,max_bytes=max_bytes)

@@ -1,5 +1,5 @@
-import json,unittest
-from atif_analytics.core import summarize_trajectory, aggregate, validate_snapshot
+import json,time,unittest
+from atif_analytics.core import summarize_trajectory, aggregate, validate_snapshot, human_text, strip_wrappers
 
 def t(sid,after=None):
     steps=[{"step_id":1,"source":"user","message":"Verify inference benchmark and matched budget, SECRET_SENTINEL","timestamp":"2026-12-24T01:00:00Z"},
@@ -35,5 +35,30 @@ class TestCore(unittest.TestCase):
         with self.assertRaises(ValueError):validate_snapshot(s)
     def test_unsupported(self):
         with self.assertRaises(ValueError):summarize_trajectory({"messages":[]},"Claude")
+
+    def test_wrapper_cross_tag_preserved(self):
+        # Mismatched tags must never delete legitimate text between them.
+        self.assertEqual(strip_wrappers("<system-reminder>foo</tool_result>"),"<system-reminder>foo</tool_result>")
+        self.assertEqual(
+            human_text({"source":"user","message":"keep <system-reminder>foo</tool_result> end"}),
+            "keep <system-reminder>foo</tool_result> end",
+        )
+        self.assertEqual(
+            human_text({"source":"user","message":'<TOOL_RESULT id="1">hidden</tool_result>visible'}),
+            "visible",
+        )
+
+    def test_wrapper_redos_linear_time(self):
+        for payload in (
+            "<system-reminder>"*5000,
+            "prefix "+"<system-reminder>"*5000,
+            "<system-reminder"*5000,
+            "<system-reminder>"*5000+"tail</tool_result>",
+        ):
+            t0=time.perf_counter()
+            strip_wrappers(payload)
+            human_text({"source":"user","message":payload})
+            elapsed_ms=(time.perf_counter()-t0)*1000
+            self.assertLess(elapsed_ms,100.0,f"non-linear wrapper stripping: {elapsed_ms:.1f}ms")
 
 if __name__=="__main__": unittest.main()

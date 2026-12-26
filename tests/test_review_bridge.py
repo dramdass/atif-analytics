@@ -52,3 +52,32 @@ class ReviewExportIntegrityTests(unittest.TestCase):
             a.write_text(a.read_text()+" ")
             with self.assertRaises(ValueError):export_review(cfg,state/"review2",1,0)
             self.assertFalse((state/"review2").exists())
+
+    def test_legacy_replay_uses_private_aliases(self):
+        from unittest.mock import patch
+        from atif_analytics.semantic_runner import refresh_semantic
+        from atif_analytics.review_bridge import export_review
+        from test_semantic_runner import Fake
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);state=p/"state";a=p/"a.json";cfg=p/"config.json"
+            a.write_text(json.dumps({"schema_version":"ATIF-v1.8","trajectory_id":"alias-sess","steps":[{"source":"user","step_id":1,"message":"Private Fixture Product"}]}))
+            cfg.write_text(json.dumps({
+                "state_dir":str(state),
+                "sources":[{"format":"atif","harness":"ATIF","globs":[str(a)]}],
+                "semantic":{"python":"fixture","topic_aliases":{"agents":["Private Fixture Product"]}},
+            }))
+            with patch("atif_analytics.semantic_runner.EmbedClient",Fake):
+                refresh_semantic(cfg,10)
+            # Simulate an older aggregate-only cache entry missing turn_index.
+            cache_path=state/"semantic-cache.json"
+            cache=json.loads(cache_path.read_text())
+            for entry in cache["entries"].values():
+                for rec in entry["records"]:
+                    rec.pop("turn_index",None)
+            cache_path.write_text(json.dumps(cache))
+            with patch("atif_analytics.review_bridge.EmbedClient",Fake):
+                out,n,_=export_review(cfg,state/"review",1,0)
+            self.assertEqual(n,1)
+            manifest=json.loads((out/"manifest.json").read_text())
+            self.assertEqual(manifest["samples"][0]["prediction"],"agents")
+            self.assertEqual(manifest["samples"][0]["resolution"],"direct")

@@ -48,3 +48,44 @@ class ProjectPublicationTests(unittest.TestCase):
         self.assertTrue(public_project_update_safe(baseline,good))
         self.assertTrue(public_project_update_safe(baseline,baseline))
         self.assertFalse(public_project_update_safe(baseline,{"privacy":{"min_sessions":5},"projects":[]}))
+
+    def test_complementary_partition_differencing_rejected(self):
+        import copy
+        from atif_analytics.project import public_project_update_safe
+        baseline={"privacy":{"min_sessions":5},"projects":[{"id":"example","inputs":60,"sessions":10,"direct_inputs":30,"workspace_inputs":30,"interventions":20,"observable":10,"verification_like":5}]}
+        # Δinputs=+6, Δinterventions=+5 => Δ(n-i)=1 < 5 must be rejected.
+        nonint_bypass=copy.deepcopy(baseline);r=nonint_bypass["projects"][0]
+        r["inputs"]+=6;r["sessions"]+=5;r["direct_inputs"]+=6;r["interventions"]+=5;r["observable"]+=5;r["verification_like"]+=5
+        self.assertFalse(public_project_update_safe(baseline,nonint_bypass))
+        # Δinterventions=+6, Δobservable=+5 => Δ(i-o)=1 < 5 must be rejected.
+        unobs_bypass=copy.deepcopy(baseline);r=unobs_bypass["projects"][0]
+        r["inputs"]+=6;r["sessions"]+=5;r["direct_inputs"]+=6;r["interventions"]+=6;r["observable"]+=5;r["verification_like"]+=5
+        self.assertFalse(public_project_update_safe(baseline,unobs_bypass))
+        # Δobservable=+6, Δverification_like=+5 => Δ(o-v)=1 < 5 must be rejected.
+        other_obs_bypass=copy.deepcopy(baseline);r=other_obs_bypass["projects"][0]
+        r["inputs"]+=6;r["sessions"]+=5;r["direct_inputs"]+=6;r["interventions"]+=6;r["observable"]+=6;r["verification_like"]+=5
+        self.assertFalse(public_project_update_safe(baseline,other_obs_bypass))
+        # All cumulative counts and complementary bins change by 0 or >=k => allowed.
+        safe=copy.deepcopy(baseline);r=safe["projects"][0]
+        r["inputs"]+=10;r["sessions"]+=5;r["direct_inputs"]+=5;r["workspace_inputs"]+=5;r["interventions"]+=5;r["observable"]+=5;r["verification_like"]+=5
+        self.assertTrue(public_project_update_safe(baseline,safe))
+
+    def test_workspace_contexts_enforces_max_file_bytes_and_rejects_symlinks(self):
+        import json,os,tempfile
+        from pathlib import Path
+        from atif_analytics.cli import file_fingerprint
+        from atif_analytics.project import compile_projects, _workspace_contexts
+        rules=compile_projects({"modelplane":{"aliases":["Modelplane"],"roots":["/work/modelplane"]}})
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);hist=p/"history.jsonl"
+            hist.write_text(json.dumps({"sessionId":"s1","project":"/work/modelplane","display":"hello"})+"\n"+" "*200+"\n")
+            fp=file_fingerprint(hist)
+            entries={f"{hist}\0claude-history\0Claude History":{"fingerprint":fp,"records":[{"id":"r1"}]}}
+            with self.assertRaises(ValueError):
+                _workspace_contexts(entries,rules,max_bytes=64)
+            ctx=_workspace_contexts(entries,rules,max_bytes=1024)
+            self.assertEqual(len(ctx),1)
+            link=p/"link.jsonl";os.symlink(hist,link)
+            bad_entries={f"{link}\0claude-history\0Claude History":{"fingerprint":fp,"records":[{"id":"r1"}]}}
+            with self.assertRaises(OSError):
+                _workspace_contexts(bad_entries,rules,max_bytes=1024)

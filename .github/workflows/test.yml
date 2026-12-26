@@ -29,13 +29,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: dramdass/atif-visuals
-          ref: 481d948d4970a94c98a952b3ba41fa06b9404608 # v0.1.5
+          ref: c6bde464f3f1555073c0213cb3331bcab5347c60 # v0.1.6
           path: visuals-consumer
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: dramdass/atif-evals
-          ref: 6d0d94d856f82dbe5e2889af10a7848845c96259 # v0.1.9
+          ref: c794fe6533c1ec0f8a3262f7fa148bc73f90b9d2 # v0.1.10
           path: evals-upstream
           persist-credentials: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -52,8 +52,8 @@ jobs:
       - name: Offline diagnostic fixture
         run: |
           mkdir -p "$RUNNER_TEMP/atif-empty-home"
-          sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/evals-upstream/.venv/bin/python" -m atif_analytics diagnose examples/diagnose > /tmp/diagnose.json
-          diff -u examples/diagnose-expected.json /tmp/diagnose.json
+          sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/evals-upstream/.venv/bin/python" -m atif_analytics diagnose examples/diagnose > "$RUNNER_TEMP/diagnose.json"
+          diff -u examples/diagnose-expected.json "$RUNNER_TEMP/diagnose.json"
       - name: Offline outcome-only receipt diagnostic
         run: |
           fixture="$PWD/evals-upstream/examples/decision-receipts"

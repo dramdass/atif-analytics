@@ -14,7 +14,7 @@ class DecisionReceiptTests(unittest.TestCase):
         try:
             from atif_evals.receipts import SCHEMA,DIGEST,raw_digest,join,open_directory
         except ImportError:
-            self.skipTest("requires atif-evals v0.1.9")
+            self.skipTest("requires atif-evals v0.1.10")
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);traces=root/"traces";traces.mkdir()
             decision="f"*64
