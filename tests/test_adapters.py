@@ -5,13 +5,19 @@ from atif_analytics.core import summarize_trajectory
 
 class TestAdapters(unittest.TestCase):
     def test_antigravity(self):
+        from unittest.mock import patch
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"conversation"/".system_generated"/"logs"/"transcript.jsonl";p.parent.mkdir(parents=True)
             lines=[{"source":"USER_EXPLICIT","type":"USER_INPUT","content":"Evaluate a held-out benchmark","created_at":"2026-12-24T01:00:00Z"},{"source":"SYSTEM","type":"GENERIC","content":"do not count"},{"source":"MODEL","type":"GENERIC","content":"working"}]
-            p.write_text("\n".join(json.dumps(x) for x in lines))
+            raw="\n".join(json.dumps(x) for x in lines)
+            p.write_text(raw)
             obj=antigravity(p)
             self.assertEqual(summarize_trajectory(obj,"Antigravity")["inputs"],1)
             self.assertEqual(obj["trajectory_id"],"conversation")
+            # Shallow root-relative path where parents[2].name == "" falls back to path.stem.
+            with patch("atif_analytics.adapters.read_regular_text",return_value=raw):
+                shallow=antigravity(Path("/a/b/transcript.jsonl"))
+            self.assertEqual(shallow["trajectory_id"],"transcript")
 
     def test_claude_history_projection(self):
         with tempfile.TemporaryDirectory() as d:

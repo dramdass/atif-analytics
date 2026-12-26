@@ -89,3 +89,61 @@ class ProjectPublicationTests(unittest.TestCase):
             bad_entries={f"{link}\0claude-history\0Claude History":{"fingerprint":fp,"records":[{"id":"r1"}]}}
             with self.assertRaises(OSError):
                 _workspace_contexts(bad_entries,rules,max_bytes=1024)
+
+    def test_new_project_emergence_requires_review(self):
+        import copy
+        from atif_analytics.project import public_project_update_safe
+        baseline={
+            "inputs":1000,"sessions":100,"unattributed_inputs":400,
+            "privacy":{"min_sessions":5},
+            "projects":[{"id":"example","inputs":600,"sessions":60,"direct_inputs":300,"workspace_inputs":300,"interventions":200,"observable":100,"verification_like":50}],
+        }
+        # Suppressed project at k-1 sessions emerging on +1 session must require review.
+        emerged_one=copy.deepcopy(baseline)
+        emerged_one["sessions"]=101;emerged_one["inputs"]=1003;emerged_one["unattributed_inputs"]=388
+        emerged_one["projects"].append({"id":"emerged","inputs":15,"sessions":5,"direct_inputs":15,"workspace_inputs":0,"interventions":None,"observable":None,"verification_like":None})
+        self.assertFalse(public_project_update_safe(baseline,emerged_one))
+        # Even when total sessions grow by >=k (e.g. +5 on existing + 1 on emerged), new project row still requires review.
+        emerged_batch=copy.deepcopy(baseline)
+        emerged_batch["sessions"]=106;emerged_batch["inputs"]=1063;emerged_batch["unattributed_inputs"]=388
+        r=emerged_batch["projects"][0]
+        r["inputs"]+=60;r["sessions"]+=5;r["direct_inputs"]+=30;r["workspace_inputs"]+=30
+        emerged_batch["projects"].append({"id":"emerged","inputs":15,"sessions":5,"direct_inputs":15,"workspace_inputs":0,"interventions":None,"observable":None,"verification_like":None})
+        self.assertFalse(public_project_update_safe(baseline,emerged_batch))
+        # Unchanged project rows with new unattributed inputs remain safe.
+        unattr_only=copy.deepcopy(baseline)
+        unattr_only["sessions"]=101;unattr_only["inputs"]=1002;unattr_only["unattributed_inputs"]=402
+        self.assertTrue(public_project_update_safe(baseline,unattr_only))
+
+    def test_refresh_projects_acquires_semantic_lock_and_forwards_max_bytes(self):
+        import fcntl,json,tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from atif_analytics.project import refresh_projects
+        from atif_analytics.safe_io import open_lock_file
+        from atif_analytics.semantic_runner import refresh_semantic
+        from test_semantic_runner import Fake
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);state=p/"state";cfg=p/"config.ini"
+            for i in range(5):
+                (p/f"{i}.json").write_text(json.dumps({"schema_version":"ATIF-v1.8","trajectory_id":str(i),"steps":[{"source":"user","step_id":1,"message":"Build Example Project prototype"}]}))
+            config={"state_dir":str(state),"max_file_bytes":4096,"sources":[{"format":"atif","harness":"ATIF","globs":[str(p/"*.json")]}],"semantic":{"python":"fixture"},"projects":{"public":{"example-project":{"aliases":["Example Project"]}},"publish_ids":["example-project"]}}
+            cfg.write_text(json.dumps(config))
+            with patch("atif_analytics.semantic_runner.EmbedClient",Fake):
+                sem=refresh_semantic(cfg,10)
+            self.assertEqual((sem["inputs"],sem["coverage"]["failed"]),(5,0))
+            # Holding semantic.lock exclusively must block refresh_projects (shared lock).
+            with open_lock_file(state/"semantic.lock") as sem_lock:
+                fcntl.flock(sem_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    refresh_projects(config,sem)
+            # Forward max_bytes to adapters.trajectories.
+            seen_max=[]
+            orig=__import__("atif_analytics.adapters",fromlist=["trajectories"]).trajectories
+            def spy(path,fmt,**kwargs):
+                seen_max.append(kwargs.get("max_bytes"))
+                yield from orig(path,fmt,**kwargs)
+            with patch("atif_analytics.adapters.trajectories",spy):
+                proj=refresh_projects(config,sem)
+            self.assertEqual(proj["projects"][0]["sessions"],5)
+            self.assertTrue(seen_max and all(v==4096 for v in seen_max))

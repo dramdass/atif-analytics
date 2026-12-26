@@ -81,3 +81,14 @@ class ReviewExportIntegrityTests(unittest.TestCase):
             manifest=json.loads((out/"manifest.json").read_text())
             self.assertEqual(manifest["samples"][0]["prediction"],"agents")
             self.assertEqual(manifest["samples"][0]["resolution"],"direct")
+            # export_review forwards max_file_bytes to trajectories.
+            seen_max=[]
+            orig=__import__("atif_analytics.adapters",fromlist=["trajectories"]).trajectories
+            def spy(path,fmt,**kwargs):
+                seen_max.append(kwargs.get("max_bytes"))
+                yield from orig(path,fmt,**kwargs)
+            cfg_obj=json.loads(cfg.read_text());cfg_obj["max_file_bytes"]=8192
+            cfg.write_text(json.dumps(cfg_obj))
+            with patch("atif_analytics.review_bridge.trajectories",spy):
+                export_review(cfg,state/"review-cap",1,0)
+            self.assertEqual(seen_max,[8192])

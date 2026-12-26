@@ -70,3 +70,39 @@ class TestDiagnose(unittest.TestCase):
             fifo=p/"pipe.json";os.mkfifo(fifo)
             with self.assertRaises(ValueError):diagnose([fifo])
             with self.assertRaises(ValueError):diagnose([real],max_file_bytes=32)
+
+    def test_rejects_orphan_v2_files_including_gz_and_mutated_vendor_input(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)
+            # Explicit .gz v2 artifacts rejected.
+            for suffix in (".atif.jsonl",".atif-e.jsonl",".atif.jsonl.gz",".atif-e.jsonl.gz"):
+                f=p/("trace"+suffix)
+                f.write_text('{"type":"meta"}\n')
+                with self.subTest(explicit=suffix), self.assertRaises(ValueError):
+                    diagnose([f])
+            # Orphan v2 files (including .gz) in a directory rejected, even alongside valid v1 files.
+            for idx,suffix in enumerate((".atif.jsonl",".atif-e.jsonl",".atif.jsonl.gz",".atif-e.jsonl.gz")):
+                sub=p/f"orphan_{idx}";sub.mkdir()
+                self.fixture(sub/"ok.json",tid=f"ok-{idx}")
+                (sub/("orphan"+suffix)).write_text('{"type":"meta"}\n')
+                with self.subTest(orphan=suffix), self.assertRaises(ValueError):
+                    diagnose([sub])
+            # Dual-write directory (v1 .json counterpart present) succeeds.
+            dual=p/"dual";dual.mkdir()
+            self.fixture(dual/"run.json",tid="dual-1")
+            (dual/"run.atif.jsonl").write_text('{"type":"meta"}\n')
+            (dual/"run.atif-e.jsonl.gz").write_bytes(b"gz")
+            report,_=diagnose([dual])
+            self.assertEqual(report["sessions"],1)
+            # Vendor file mutated during iter_trajectories is rejected BEFORE yielding/processing.
+            chat=p/"chat.jsonl"
+            chat.write_text(json.dumps({"id":"v1","messages":[{"role":"user","content":"Verify the fixture"},{"role":"assistant","content":"Done"}]})+"\n")
+            from atif_evals.convert import iter_trajectories as real_iter
+            def mutating_iter(file,fmt):
+                for t in real_iter(file,fmt):
+                    yield t
+                    chat.write_text(chat.read_text()+" ")
+            with patch("atif_evals.convert.iter_trajectories",mutating_iter):
+                with self.assertRaises(ValueError):
+                    diagnose([chat],fmt="openai-chat")

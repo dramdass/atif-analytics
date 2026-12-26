@@ -33,7 +33,7 @@ def antigravity(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES):
         step={"step_id":len(steps)+1,"source":source,"message":c}
         if isinstance(e.get("created_at"),str):step["timestamp"]=e["created_at"]
         steps.append(step)
-    sid=path.parents[2].name if len(path.parents)>2 and path.name=="transcript.jsonl" else path.stem
+    sid=(path.parents[2].name if len(path.parents)>2 and path.name=="transcript.jsonl" else "") or path.stem
     return {"schema_version":"ATIF-v1.8","trajectory_id":sid,"agent":{"name":"antigravity","version":"unknown"},"extra":{"capture_kind":"message-projection","partial_capture":True},"steps":steps}
 
 def claude_history(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES):

@@ -56,7 +56,7 @@ def atomic(path,data):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 
-def expand_sources(config, *, now_ns=None, include_unsettled=None):
+def expand_sources(config, *, now_ns=None, include_unsettled=None, settled_fallback=None, unsettled_out=None):
     seen=set();out=[]
     max_bytes=int(config.get("max_file_bytes",DEFAULT_MAX_FILE_BYTES))
     settle_ns=settle_window_ns(config)
@@ -86,13 +86,20 @@ def expand_sources(config, *, now_ns=None, include_unsettled=None):
                 p=p.resolve()
                 if ids is not None and p.stem not in ids:continue
                 key_str=str(p)+"\0"+fmt+"\0"+h
-                if settle_ns>0 and (include_unsettled is None or key_str not in include_unsettled):
+                retained_unsettled=False
+                if settle_ns>0:
                     if is_harbor:
                         try:mtime_ns=file_fingerprint(p)[0]
                         except OSError:continue
                     else:mtime_ns=lst.st_mtime_ns
-                    if now_ns-mtime_ns<settle_ns:continue
-                if fmt=="codex-session" and source.get("human_facing_only",False):
+                    if now_ns-mtime_ns<settle_ns:
+                        if include_unsettled is not None and key_str in include_unsettled:
+                            pass
+                        elif settled_fallback is not None and key_str in settled_fallback:
+                            retained_unsettled=True
+                        else:
+                            continue
+                if not retained_unsettled and fmt=="codex-session" and source.get("human_facing_only",False):
                     try:
                         lines,_=read_regular_lines_prefix(p,1,max_bytes=max_bytes,check_file_size=False)
                         meta=json.loads(lines[0]).get("payload",{}) if lines else {}
@@ -102,6 +109,8 @@ def expand_sources(config, *, now_ns=None, include_unsettled=None):
                 key=(str(p),fmt,h)
                 if key in seen:continue
                 seen.add(key);out.append((p,fmt,h))
+                if retained_unsettled and unsettled_out is not None:
+                    unsettled_out.add(key_str)
     return out
 
 def file_fingerprint(p):
@@ -118,7 +127,7 @@ def file_fingerprint(p):
         return [st.st_mtime_ns,st.st_size,st.st_ctime_ns,st.st_ino]
     if not stat.S_ISDIR(st.st_mode):
         raise OSError(errno.EINVAL,"not a regular file or directory",os.fspath(p))
-    names={"trajectory.json","trajectory.atif.jsonl","trajectory.atif-e.jsonl","result.json","reward.txt"}
+    names={"trajectory.json","trajectory.atif.jsonl","trajectory.atif-e.jsonl","trajectory.atif.jsonl.gz","trajectory.atif-e.jsonl.gz","result.json","reward.txt"}
     rows=[];size=0;latest_mtime=st.st_mtime_ns
     for root,dirs,files in os.walk(p,followlinks=False):
         dirs.sort()
@@ -146,14 +155,19 @@ def refresh(config_path,limit,*,now_ns=None):
     scan_now=time.time_ns() if now_ns is None else now_ns
     with open_lock_file(state/"refresh.lock") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        sources=expand_sources(cfg,now_ns=scan_now); discovered=len(sources)
-        start_keys={str(p)+"\0"+fmt+"\0"+h for p,fmt,h in sources}
         cache_path=state/"cache.json"; old=read_regular_json(cache_path) if cache_path.exists() else {}
         if old.get("version")!=2:old={"version":2,"entries":{}}
         cache=old["entries"]
+        valid_cache={k:v for k,v in cache.items() if isinstance(v,dict) and v.get("status")!="failed"}
+        unsettled_retained=set()
+        sources=expand_sources(cfg,now_ns=scan_now,settled_fallback=valid_cache,unsettled_out=unsettled_retained)
+        start_keys={str(p)+"\0"+fmt+"\0"+h for p,fmt,h in sources}
         work=[];active={}; max_bytes=int(cfg.get("max_file_bytes",DEFAULT_MAX_FILE_BYTES))
         for p,fmt,h in sources:
             key=str(p)+"\0"+fmt+"\0"+h
+            if key in unsettled_retained:
+                active[key]=valid_cache[key]
+                continue
             try:fp=file_fingerprint(p)
             except OSError:continue
             entry=cache.get(key)
@@ -169,18 +183,18 @@ def refresh(config_path,limit,*,now_ns=None):
             if jobs>=limit or (jobs and bytes_used+fp[1]>int(cfg.get("max_batch_bytes",250_000_000))):break
             if fmt=="harbor-job": pass  # explicit only; no directory recursion by default
             try:
-                recs=[r for obj in trajectories(p,fmt) if (r:=summarize_trajectory(obj,h))]
+                recs=[r for obj in trajectories(p,fmt,max_bytes=max_bytes) if (r:=summarize_trajectory(obj,h))]
                 if file_fingerprint(p)!=fp:raise ValueError("source changed during scan")
                 active[key]={"fingerprint":fp,"status":"processed","records":recs}
             except Exception:
                 # A converter error may contain raw prompts or paths. Only store its count.
                 active[key]={"fingerprint":fp,"status":"failed","records":[]}
             bytes_used+=fp[1];jobs+=1
-        end_sources=expand_sources(cfg,now_ns=scan_now,include_unsettled=start_keys)
+        end_sources=expand_sources(cfg,now_ns=scan_now,include_unsettled=start_keys-unsettled_retained,settled_fallback=valid_cache)
         end_keys=set()
         for p,fmt,h in end_sources:
             key=str(p)+"\0"+fmt+"\0"+h;end_keys.add(key)
-            if key not in active:continue
+            if key not in active or key in unsettled_retained:continue
             try:unchanged=file_fingerprint(p)==active[key]["fingerprint"]
             except OSError:unchanged=False
             if not unchanged:active.pop(key)
@@ -277,8 +291,9 @@ def main():
                     run_semantic(ns.config,ns.limit,False,now_ns=scan_now)
                     print("incomplete scan; previous snapshot retained")
                 else:
-                    sem_status=run_semantic(ns.config,ns.limit,True,now_ns=scan_now)
-                    if sem_status in ("published paired semantic and flow aggregates","paired aggregate unchanged"):
+                    sem_status,sem=run_semantic(ns.config,ns.limit,True,now_ns=scan_now,expected_corpus=(s["inputs"],s["sessions"]))
+                    if (sem_status in ("published paired semantic and flow aggregates","paired aggregate unchanged")
+                        and isinstance(sem,dict) and s["inputs"]==sem.get("inputs") and s["sessions"]==sem.get("sessions")):
                         pub=regular_config["publish"]
                         print(publish(s,pub["repo"],pub["user"]))
                     else:
@@ -292,41 +307,49 @@ def main():
         print(json.dumps({"bundle":str(out),"representative":n,"diagnostic":d}))
     else:print(publish(read_regular_json(ns.snapshot),ns.repo,ns.user))
 
-def run_semantic(config,limit,do_publish,*,now_ns=None):
+def run_semantic(config,limit,do_publish,*,now_ns=None,expected_corpus=None):
     from .semantic_runner import complete,refresh_semantic,publish_semantic,read_ready_flow
-    s=refresh_semantic(config,max(1,limit),now_ns=now_ns)
-    print(json.dumps({"semantic_inputs":s["inputs"],"semantic_sessions":s["sessions"],"coverage":s["coverage"]}))
     cfg=read_regular_json(Path(config).expanduser(),follow_symlinks=True)
-    flow=read_ready_flow(Path(cfg["state_dir"]).expanduser(),s)
-    project=None
-    project_enabled=cfg.get("projects",{}).get("publish",False)
-    if project_enabled and flow is not None:
-        from .project import refresh_projects
-        try:
-            project=refresh_projects(cfg,s)
-        except (ValueError,OSError):
-            msg="project attribution incomplete; previous public snapshot retained"
-            print(msg)
-            return msg
-        print(json.dumps({"project_inputs":sum(p["inputs"] for p in project["projects"]),"project_groups":len(project["projects"])}))
+    state=ensure_private_dir(Path(cfg["state_dir"]).expanduser())
+    scan_now=time.time_ns() if now_ns is None else now_ns
+    with open_lock_file(state/"semantic.lock") as sem_lock:
+        fcntl.flock(sem_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        s=refresh_semantic(config,max(1,limit),now_ns=scan_now,_locked=True)
+        print(json.dumps({"semantic_inputs":s["inputs"],"semantic_sessions":s["sessions"],"coverage":s["coverage"]}))
+        flow=read_ready_flow(state,s)
+        project=None
+        project_enabled=cfg.get("projects",{}).get("publish",False)
+        if project_enabled and flow is not None:
+            from .project import refresh_projects
+            try:
+                project=refresh_projects(cfg,s,now_ns=scan_now,_semantic_locked=True)
+            except (ValueError,OSError):
+                msg="project attribution incomplete; previous public snapshot retained"
+                print(msg)
+                return msg,s
+            print(json.dumps({"project_inputs":sum(p["inputs"] for p in project["projects"]),"project_groups":len(project["projects"])}))
     if do_publish:
         if not cfg.get("semantic",{}).get("publish_paired",False):
             msg="paired publication disabled; enable after reviewing the complete local snapshot"
             print(msg)
-            return msg
+            return msg,s
         if not complete(s):
             msg="incomplete semantic scan; public snapshot retained"
             print(msg)
-            return msg
+            return msg,s
+        if expected_corpus is not None and (s["inputs"],s["sessions"])!=expected_corpus:
+            msg="lexical and semantic corpus differ; previous public snapshots retained"
+            print(msg)
+            return msg,s
         if flow is None:
             msg="matching flow snapshot unavailable; public snapshot retained"
             print(msg)
-            return msg
+            return msg,s
         if project_enabled and project is None:
             msg="matching project aggregate unavailable; previous public snapshot retained"
             print(msg)
-            return msg
+            return msg,s
         msg=publish_semantic(s,cfg["publish"]["repo"],cfg["publish"]["user"],flow,project)
         print(msg)
-        return msg
-    return None
+        return msg,s
+    return None,s

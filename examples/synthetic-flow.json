@@ -33,6 +33,13 @@
       },
       {
         "intent": "experimental_design",
+        "capture": "history_only",
+        "action": "not_observable",
+        "next_move": "unknown",
+        "count": 6
+      },
+      {
+        "intent": "experimental_design",
         "capture": "message_only",
         "action": "not_observable",
         "next_move": "implementation",
@@ -44,13 +51,6 @@
         "action": "verification_like",
         "next_move": "correction",
         "count": 8
-      },
-      {
-        "intent": "implementation",
-        "capture": "full",
-        "action": "no_response",
-        "next_move": "none",
-        "count": 6
       },
       {
         "intent": "implementation",
@@ -118,5 +118,5 @@
       }
     ]
   },
-  "snapshot_digest": "035c16fe31c4cdbcc2d87598007fbdbfc46b00c22a3e464eaa0416de4c01f91b"
+  "snapshot_digest": "e80f1ceedb9340c6274ed1bbc36f92ca58bdf02f8074e63567f2114b2b409aae"
 }

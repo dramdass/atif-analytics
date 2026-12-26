@@ -3,7 +3,7 @@
 No embeddings or messages are persisted. Only closed-enum aggregate counts leave
 the collector. Follow-through is an observed event, not proof of causal value.
 """
-import json,os,subprocess,hashlib,re
+import json,os,select,subprocess,hashlib,re,time
 from collections import Counter
 from datetime import datetime,timezone
 from .core import HARNESSES,TOPICS,human_text,text_part,topic,CONTROL,HYPOTHESIS,CORRECT,EVIDENCE,DIRECTION,validate_trajectory_shape
@@ -74,43 +74,117 @@ def compile_private_aliases(mapping=None):
             out[label]=re.compile(r"(?<!\w)(?:"+ "|".join(re.escape(n) for n in sorted(set(names))) + r")(?!\w)",re.I)
     return out
 
+def _reject_json_constant(value):
+    raise ValueError(f"invalid JSON constant: {value}")
+
+def _write_all(stream,data):
+    view=memoryview(data)
+    while view:
+        n=stream.write(view)
+        if not n:raise BrokenPipeError("local worker stdin closed")
+        view=view[n:]
+
+def _read_json_line(stream,buf,timeout):
+    deadline=time.monotonic()+timeout
+    fd=stream.fileno()
+    while True:
+        nl=buf.find(b"\n")
+        if nl!=-1:
+            line=bytes(buf[:nl])
+            del buf[:nl+1]
+            return json.loads(line.decode("utf-8"),parse_constant=_reject_json_constant)
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            raise TimeoutError("local worker response timed out")
+        ready,_,_=select.select([fd],[],[],remaining)
+        if not ready:
+            raise TimeoutError("local worker response timed out")
+        chunk=os.read(fd,65536)
+        if not chunk:
+            if buf:
+                line=bytes(buf)
+                buf.clear()
+                return json.loads(line.decode("utf-8"),parse_constant=_reject_json_constant)
+            raise EOFError("local worker exited unexpectedly")
+        buf.extend(chunk)
+
+def _close_child(child,timeout=20,term_timeout=5):
+    if child is None:return
+    try:
+        if child.stdin and not child.stdin.closed:
+            child.stdin.close()
+    except OSError:
+        pass
+    try:
+        if child.poll() is None:
+            child.wait(timeout=timeout)
+    except (OSError,subprocess.TimeoutExpired):
+        try:
+            child.terminate()
+            child.wait(timeout=term_timeout)
+        except (OSError,subprocess.TimeoutExpired):
+            try:
+                child.kill()
+                child.wait(timeout=term_timeout)
+            except (OSError,subprocess.TimeoutExpired):
+                pass
+    finally:
+        for stream in (child.stdin,child.stdout,child.stderr):
+            if stream is not None and not stream.closed:
+                try:stream.close()
+                except OSError:pass
+
 class EmbedClient:
-    def __init__(self,python):
+    def __init__(self,python,*,timeout=120.0,startup_timeout=120.0):
+        self.timeout=timeout
+        self._buf=bytearray()
         env={**os.environ,"HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","TOKENIZERS_PARALLELISM":"false"}
-        self.child=subprocess.Popen([os.path.expanduser(python),"-m","atif_analytics.semantic_worker"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,env=env)
-        if json.loads(self.child.stdout.readline()).get("ready") is not True:raise RuntimeError("local model unavailable")
+        self.child=subprocess.Popen([os.path.expanduser(python),"-m","atif_analytics.semantic_worker"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0,env=env)
+        try:
+            ready=_read_json_line(self.child.stdout,self._buf,startup_timeout)
+            if not isinstance(ready,dict) or ready.get("ready") is not True:
+                raise RuntimeError("local model unavailable")
+        except BaseException:
+            self.close(wait_timeout=1)
+            raise
     def scores(self,texts):
         if not texts:return []
         out=[]
         for i in range(0,len(texts),192):
             chunk=[t[:1200]+(" "+t[-500:] if len(t)>1700 else "") for t in texts[i:i+192]]
-            self.child.stdin.write(json.dumps(chunk)+"\n");self.child.stdin.flush()
-            res=json.loads(self.child.stdout.readline())
+            _write_all(self.child.stdin,(json.dumps(chunk,allow_nan=False)+"\n").encode("utf-8"))
+            res=_read_json_line(self.child.stdout,self._buf,self.timeout)
             if not isinstance(res,list) or len(res)!=len(chunk):raise RuntimeError("local embedding failed")
             out.extend(res)
         return out
-    def close(self):
-        self.child.stdin.close()
-        self.child.wait(timeout=20)
+    def close(self,*,wait_timeout=20,term_timeout=5):
+        _close_child(self.child,timeout=wait_timeout,term_timeout=term_timeout)
 
 class ResidualClient:
-    def __init__(self,python,model_path):
+    def __init__(self,python,model_path,*,timeout=300.0,startup_timeout=120.0):
+        self.timeout=timeout
+        self._buf=bytearray()
         env={**os.environ,"HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","TOKENIZERS_PARALLELISM":"false"}
-        self.child=subprocess.Popen([os.path.expanduser(python),"-m","atif_analytics.residual_worker",os.path.expanduser(model_path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,env=env)
-        if json.loads(self.child.stdout.readline()).get("ready") is not True:raise RuntimeError("local residual model unavailable")
+        self.child=subprocess.Popen([os.path.expanduser(python),"-m","atif_analytics.residual_worker",os.path.expanduser(model_path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0,env=env)
+        try:
+            ready=_read_json_line(self.child.stdout,self._buf,startup_timeout)
+            if not isinstance(ready,dict) or ready.get("ready") is not True:
+                raise RuntimeError("local residual model unavailable")
+        except BaseException:
+            self.close(wait_timeout=1)
+            raise
     def classify(self,texts):
         if not texts:return []
         out=[]
         for i in range(0,len(texts),64):
             chunk=texts[i:i+64]
-            self.child.stdin.write(json.dumps(chunk)+"\n");self.child.stdin.flush()
-            result=json.loads(self.child.stdout.readline())
+            _write_all(self.child.stdin,(json.dumps(chunk,allow_nan=False)+"\n").encode("utf-8"))
+            result=_read_json_line(self.child.stdout,self._buf,self.timeout)
             if not isinstance(result,list) or len(result)!=len(chunk) or not all(x in SEMANTIC_TOPICS for x in result):raise RuntimeError("local adjudication failed")
             out.extend(result)
         return out
-    def close(self):
-        self.child.stdin.close()
-        self.child.wait(timeout=20)
+    def close(self,*,wait_timeout=20,term_timeout=5):
+        _close_child(self.child,timeout=wait_timeout,term_timeout=term_timeout)
 
 def confident(score,minimum=.49,margin=.025):
     return score[1]>=minimum and score[2]>=margin

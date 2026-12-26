@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib,json,os,fcntl
 from pathlib import Path
 from .core import human_text,text_part
-from .safe_io import ensure_private_dir,open_lock_file,read_regular_json
+from .safe_io import DEFAULT_MAX_FILE_BYTES,ensure_private_dir,open_lock_file,read_regular_json
 from .semantic import CLASSIFIER,SEMANTIC_TOPICS,RESOLUTION,EmbedClient,ResidualClient,analyze_run,compile_private_aliases
 from .adapters import trajectories
 
@@ -100,6 +100,7 @@ def export_review(config_path,output,n=40,diagnostic=20,seed="atif-topic-review-
         wanted={sid for sid,_ in rep}|set(diagnostic_sessions)
         by_source={}
         for sid in wanted:by_source.setdefault(best[sid][0],set()).add(sid)
+        max_bytes=int(cfg.get("max_file_bytes",DEFAULT_MAX_FILE_BYTES))
         embedding=None;residual=None;compiled=None;items=[];diag=[];seen=set()
         try:
             for key,ids in by_source.items():
@@ -108,7 +109,7 @@ def export_review(config_path,output,n=40,diagnostic=20,seed="atif-topic-review-
                 if file is None:raise ValueError("selected source is no longer configured")
                 if file_fingerprint(file)!=cache["entries"][key]["fingerprint"]:
                     raise ValueError("selected source changed; refresh before review export")
-                for obj in trajectories(file,fmt):
+                for obj in trajectories(file,fmt,max_bytes=max_bytes):
                     sid=obj.get("trajectory_id") or obj.get("session_id")
                     ident=hashlib.sha256((("Claude" if h=="Claude History" else h)+"\0"+str(sid)).encode()).hexdigest()
                     if ident not in ids:continue
