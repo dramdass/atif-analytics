@@ -247,16 +247,21 @@ class TestFlows(unittest.TestCase):
         tampered_flow["snapshot_digest"]=snapshot_digest(tampered_flow)
         with self.assertRaises(ValueError):
             validate_flow(tampered_flow,sem_coupled)
-        # Live checked-in legacy semantic-v2 snapshots validate cleanly, report zero project
-        # residual issues, and still flag legacy semantic-v2 by_intent small cells.
+        # Live checked-in snapshots validate cleanly with zero project residual issues;
+        # semantic-v3 snapshots must have zero audit findings, while legacy semantic-v2
+        # snapshots still flag by_intent small cells.
         root=Path(__file__).resolve().parents[1]
         live_sem=json.loads((root/"data/semantic-snapshot.json").read_text())
         live_flow=json.loads((root/"data/flow-snapshot.json").read_text())
         live_proj=json.loads((root/"data/project-snapshot.json").read_text())
         live_audit=paired_privacy_audit(live_sem,live_flow,live_proj)
         self.assertFalse(any(x["kind"].startswith("project_") for x in live_audit["findings"]))
-        self.assertTrue(any(x["kind"]=="semantic_by_intent_small_cell" for x in live_audit["findings"]))
-        self.assertTrue(any(x["kind"]=="flow_semantic_stratum_residual" for x in live_audit["findings"]))
+        if live_sem["schema"]=="atif-analytics/semantic-v3":
+            self.assertTrue(live_audit["ok"],f"expected zero findings on live semantic-v3: {live_audit}")
+            self.assertEqual(live_audit["findings"],[])
+        else:
+            self.assertTrue(any(x["kind"]=="semantic_by_intent_small_cell" for x in live_audit["findings"]))
+            self.assertTrue(any(x["kind"]=="flow_semantic_stratum_residual" for x in live_audit["findings"]))
 
     def test_semantic_v3_joint_suppression_live_corpus_shape_zero_audit_findings(self):
         from collections import Counter

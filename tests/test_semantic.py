@@ -303,12 +303,26 @@ class TestSemantic(unittest.TestCase):
         from pathlib import Path
         from atif_analytics.cli import snapshots_substantively_equal
         from atif_analytics.flow import record_paths
-        from atif_analytics.semantic import SCHEMA,LEGACY_SCHEMA,INTERVENTIONS,FOLLOW
-        # 1. Checked-in legacy semantic-v2 snapshot continues to validate cleanly.
+        from atif_analytics.semantic import CLASSIFIER,SCHEMA,LEGACY_SCHEMA,SEMANTIC_TOPICS,RESOLUTION,INTENTS,INTERVENTIONS,FOLLOW
+        # 1. Checked-in snapshot validates cleanly under either legacy semantic-v2 or semantic-v3.
         root=Path(__file__).resolve().parents[1]
-        legacy=json.loads((root/"data/semantic-snapshot.json").read_text())
-        self.assertEqual(legacy["schema"],LEGACY_SCHEMA)
-        validate_semantic(legacy)
+        checked=json.loads((root/"data/semantic-snapshot.json").read_text())
+        self.assertIn(checked["schema"],(LEGACY_SCHEMA,SCHEMA))
+        validate_semantic(checked)
+        # Explicitly verify legacy semantic-v2 schema validation independently of branch data.
+        legacy_v2={
+            "schema":LEGACY_SCHEMA,"classifier":CLASSIFIER,"generated_at":"2026-12-26T00:00:00Z",
+            "inputs":10,"sessions":5,
+            "topics":{k:(10 if k=="agents" else 0) for k in SEMANTIC_TOPICS},
+            "resolution":{k:(10 if k=="direct" else 0) for k in RESOLUTION},
+            "intents":{k:(10 if k=="implementation" else 0) for k in INTENTS},
+            "followthrough":{k:(10 if k=="tool_activity" else 0) for k in FOLLOW},
+            "formal":{"inputs":0,"sessions":0,"history_only":0,"model_check_activity":0},
+            "by_intent":{i:{k:(10 if i=="implementation" and k=="tool_activity" else 0) for k in FOLLOW} for i in INTERVENTIONS},
+            "sources":[{"harness":"Claude","inputs":10,"sessions":5}],
+            "coverage":{"discovered":5,"processed":5,"failed":0,"skipped":0,"pending":0},
+        }
+        validate_semantic(legacy_v2)
 
         # Helper to build deduplicated semantic records directly.
         def mk(sid,harness,capture,turns,fi=0,fmc=0):
