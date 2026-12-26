@@ -13,6 +13,7 @@ from .core import CORRECT, EVIDENCE, human_text
 from .safe_io import DEFAULT_MAX_FILE_BYTES, open_regular_fd, read_regular_json
 
 ACTIONS=("not_observable","verification_like","tool_activity","response_only","no_response")
+_V2_SUFFIXES=(".atif.jsonl",".atif.jsonl.gz",".atif-e.jsonl",".atif-e.jsonl.gz")
 SLICES={
     "evidence_without_verification_marker":"Review whether a requested check was actually performed; inspection is needed before labeling failure.",
     "no_recorded_response":"Inspect the capture boundary or agent response handling; absence of a record is not proof of abandonment.",
@@ -41,7 +42,23 @@ def diagnose(paths,queue_limit=10,fmt="atif",*,max_file_bytes=DEFAULT_MAX_FILE_B
         if stat.S_ISLNK(st.st_mode):raise ValueError("invalid input; no diagnostic report produced")
         if stat.S_ISDIR(st.st_mode):
             if fmt!="atif":raise ValueError("vendor inputs must be explicit files")
-            for q in sorted(p.glob("*.json")):
+            try:
+                dir_fd=os.open(p,os.O_RDONLY|getattr(os,"O_DIRECTORY",0)|getattr(os,"O_NOFOLLOW",0))
+            except OSError:
+                raise ValueError("invalid input; no diagnostic report produced") from None
+            try:
+                with os.scandir(dir_fd) as entries:
+                    names=sorted(e.name for e in entries)
+            finally:
+                os.close(dir_fd)
+            name_set=set(names)
+            for name in names:
+                for suffix in _V2_SUFFIXES:
+                    if name.endswith(suffix) and (name.removesuffix(suffix)+".json") not in name_set:
+                        raise ValueError("ATIF v2 without a v1 counterpart is not supported")
+            for name in names:
+                if not name.endswith(".json"):continue
+                q=p/name
                 try:qst=os.lstat(q)
                 except OSError:raise ValueError("invalid input; no diagnostic report produced") from None
                 if stat.S_ISLNK(qst.st_mode) or not stat.S_ISREG(qst.st_mode):
@@ -67,7 +84,7 @@ def diagnose(paths,queue_limit=10,fmt="atif",*,max_file_bytes=DEFAULT_MAX_FILE_B
         for file in files:
             try:
                 if fmt=="atif":
-                    if file.name.endswith((".atif.jsonl",".atif-e.jsonl")):
+                    if file.name.endswith(_V2_SUFFIXES):
                         raise ValueError("ATIF v2 is not supported")
                     data=read_regular_json(file,max_bytes=max_file_bytes)
                     if isinstance(data,dict) and str(data.get("schema_version","")).startswith("ATIF-v2"):
@@ -77,11 +94,12 @@ def diagnose(paths,queue_limit=10,fmt="atif",*,max_file_bytes=DEFAULT_MAX_FILE_B
                     fd,before=open_regular_fd(file,max_bytes=max_file_bytes)
                     os.close(fd)
                     sig=(before.st_dev,before.st_ino,before.st_mtime_ns,before.st_size,before.st_ctime_ns)
-                    yield from iter_trajectories(file,fmt)
+                    loaded=list(iter_trajectories(file,fmt))
                     fd,after=open_regular_fd(file,max_bytes=max_file_bytes)
                     os.close(fd)
                     if (after.st_dev,after.st_ino,after.st_mtime_ns,after.st_size,after.st_ctime_ns)!=sig:
                         raise ValueError("input changed during diagnostic scan")
+                    yield from loaded
             except Exception:
                 raise ValueError("invalid input; no diagnostic report produced") from None
 

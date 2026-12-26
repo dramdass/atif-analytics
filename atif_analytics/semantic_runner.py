@@ -1,5 +1,5 @@
 """Incremental local semantic scan and atomic paired aggregate publication."""
-import base64,fcntl,hashlib,importlib.metadata,importlib.util,json,os,re,subprocess,time
+import base64,contextlib,fcntl,hashlib,importlib.metadata,importlib.util,json,os,re,subprocess,time
 from pathlib import Path
 from .cli import atomic,encode_github_branch,expand_sources,file_fingerprint,validate_github_target
 from .adapters import trajectories
@@ -31,17 +31,17 @@ def complete(snapshot):
     return (snapshot["inputs"]>0 and snapshot["coverage"]["pending"]==0
             and snapshot["coverage"]["failed"]==0)
 
-def refresh_semantic(config_path,limit=250,*,now_ns=None):
+def refresh_semantic(config_path,limit=250,*,now_ns=None,_locked=False):
     cfg=read_regular_json(Path(config_path).expanduser(),follow_symlinks=True)
     options=cfg["semantic"]
     compiled=compile_private_aliases(options.get("topic_aliases"))
     identity=cache_identity(options)
     state=ensure_private_dir(Path(cfg["state_dir"]).expanduser())
     scan_now=time.time_ns() if now_ns is None else now_ns
-    with open_lock_file(state/"semantic.lock") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        sources=expand_sources(cfg,now_ns=scan_now)
-        start_keys={str(p)+"\0"+fmt+"\0"+h for p,fmt,h in sources}
+    lock_ctx=contextlib.nullcontext() if _locked else open_lock_file(state/"semantic.lock")
+    with lock_ctx as lock:
+        if lock is not None:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         # A staging cache can be incomplete and never replaces the last good
         # cache or aggregate pair. Resume by contract + private config identity.
         path=state/"semantic-cache.json"; staging=state/"semantic-work-cache.json"
@@ -50,9 +50,18 @@ def refresh_semantic(config_path,limit=250,*,now_ns=None):
             o=read_regular_json(p)
             return o.get("entries",{}) if (o.get("classifier")==CLASSIFIER and o.get("cache_identity")==identity and o.get("contract")==CACHE_CONTRACT) else {}
         cache={**entries(path),**entries(staging)}
+        valid_cache={k:v for k,v in cache.items()
+                     if isinstance(v,dict) and v.get("status")!="failed"
+                     and all("flow" in r for r in v.get("records",[]))}
+        unsettled_retained=set()
+        sources=expand_sources(cfg,now_ns=scan_now,settled_fallback=valid_cache,unsettled_out=unsettled_retained)
+        start_keys={str(p)+"\0"+fmt+"\0"+h for p,fmt,h in sources}
         active={};work=[];max_bytes=int(cfg.get("max_file_bytes",DEFAULT_MAX_FILE_BYTES))
         for p,fmt,h in sources:
             key=str(p)+"\0"+fmt+"\0"+h
+            if key in unsettled_retained:
+                active[key]=valid_cache[key]
+                continue
             try:fp=file_fingerprint(p)
             except OSError:continue # remains pending, never silently dropped
             entry=cache.get(key)
@@ -75,7 +84,7 @@ def refresh_semantic(config_path,limit=250,*,now_ns=None):
             for p,fmt,h,key,fp in work:
                 if jobs>=limit or (jobs and used+fp[1]>int(options.get("max_batch_bytes",750000000))):break
                 try:
-                    records=[r for obj in trajectories(p,fmt) if (r:=analyze_run(obj,h,model,residual,private_aliases=compiled))]
+                    records=[r for obj in trajectories(p,fmt,max_bytes=max_bytes) if (r:=analyze_run(obj,h,model,residual,private_aliases=compiled))]
                     if file_fingerprint(p)!=fp:raise ValueError("source changed during scan")
                     active[key]={"fingerprint":fp,"status":"processed","records":records}
                 except Exception:
@@ -88,10 +97,11 @@ def refresh_semantic(config_path,limit=250,*,now_ns=None):
             if residual:residual.close()
         # Final source census: do not publish if a previously cached source
         # changed, was deleted, or a new eligible source appeared mid-scan.
-        end_sources=expand_sources(cfg,now_ns=scan_now,include_unsettled=start_keys)
+        end_sources=expand_sources(cfg,now_ns=scan_now,include_unsettled=start_keys-unsettled_retained,settled_fallback=valid_cache)
         end_keys=set()
         for p,fmt,h in end_sources:
             key=str(p)+"\0"+fmt+"\0"+h;end_keys.add(key)
+            if key in unsettled_retained:continue
             e=active.get(key)
             if e is not None:
                 try:unchanged=file_fingerprint(p)==e["fingerprint"]

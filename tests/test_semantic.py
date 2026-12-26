@@ -106,3 +106,71 @@ class TestSemantic(unittest.TestCase):
         self.assertGreater(history["followthrough"]["history_only"],0)
         s["raw_text"]="never allowed"
         with self.assertRaises(ValueError):validate_semantic(s)
+
+    def test_worker_ipc_timeout_cleanup_and_stdout_isolation(self):
+        import os,subprocess,sys,warnings
+        from unittest.mock import patch
+        from atif_analytics.semantic import EmbedClient,ResidualClient,_close_child,_read_json_line
+        # 1. Startup timeout cleans up hung child process & closes pipe fds cleanly.
+        orig_popen=subprocess.Popen
+        spawned=[]
+        def spawn_script(code):
+            def _popen(cmd,**kwargs):
+                proc=orig_popen([sys.executable,"-c",code],**kwargs)
+                spawned.append(proc)
+                return proc
+            return _popen
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always",ResourceWarning)
+            with patch("atif_analytics.semantic.subprocess.Popen",side_effect=spawn_script("import time; time.sleep(30)")):
+                with self.assertRaises(TimeoutError):
+                    EmbedClient(sys.executable,startup_timeout=0.15)
+            self.assertIsNotNone(spawned[-1].poll())
+            self.assertTrue(spawned[-1].stdin.closed and spawned[-1].stdout.closed)
+            # 2. Bad ready handshake reaps child & closes streams cleanly for ResidualClient too.
+            with patch("atif_analytics.semantic.subprocess.Popen",side_effect=spawn_script('import json,sys; sys.stdout.write(json.dumps({"ready":False})+"\\n"); sys.stdout.flush()')):
+                with self.assertRaises(RuntimeError):
+                    ResidualClient(sys.executable,"/unused",startup_timeout=2.0)
+            self.assertIsNotNone(spawned[-1].poll())
+            self.assertTrue(spawned[-1].stdin.closed and spawned[-1].stdout.closed)
+            # 3. Request timeout + close() on SIGTERM-ignoring hung worker escalates to kill and reaps cleanly.
+            hang_after_ready=(
+                'import json,signal,sys,time\n'
+                'signal.signal(signal.SIGTERM,signal.SIG_IGN)\n'
+                'sys.stdout.write(json.dumps({"ready":True})+"\\n"); sys.stdout.flush()\n'
+                'sys.stdin.readline()\n'
+                'time.sleep(30)\n'
+            )
+            with patch("atif_analytics.semantic.subprocess.Popen",side_effect=spawn_script(hang_after_ready)):
+                client=EmbedClient(sys.executable,timeout=0.15,startup_timeout=2.0)
+                try:
+                    with self.assertRaises(TimeoutError):
+                        client.scores(["hello"])
+                finally:
+                    client.close(wait_timeout=0.1,term_timeout=0.2)
+            self.assertIsNotNone(client.child.poll())
+            self.assertTrue(client.child.stdin.closed and client.child.stdout.closed)
+            # Calling close() a second time is safe and idempotent.
+            client.close(wait_timeout=0.1,term_timeout=0.2)
+            # 4. NaN rejected by _read_json_line.
+            r_fd,w_fd=os.pipe()
+            try:
+                os.write(w_fd,b'{"x": NaN}\n')
+                with os.fdopen(r_fd,"rb",buffering=0) as r_stream:
+                    with self.assertRaises(ValueError):
+                        _read_json_line(r_stream,bytearray(),1.0)
+            finally:
+                os.close(w_fd)
+        self.assertFalse([w for w in caught if issubclass(w.category,ResourceWarning)])
+        # 5. Worker _claim_protocol_stdout isolates fd 1 from print() and raw os.write(1, ...).
+        for mod in ("atif_analytics.semantic_worker","atif_analytics.residual_worker"):
+            code=(
+                f"import json,os,{mod} as w\n"
+                "proto=w._claim_protocol_stdout()\n"
+                "print('NOISY PYTHON STDOUT')\n"
+                "os.write(1,b'NOISY C STDOUT\\n')\n"
+                "proto.write(json.dumps({'ready':True},allow_nan=False)+'\\n'); proto.flush(); proto.close()\n"
+            )
+            res=subprocess.run([sys.executable,"-c",code],capture_output=True,text=True,check=True)
+            self.assertEqual(json.loads(res.stdout),{"ready":True},mod)
+            self.assertNotIn("NOISY",res.stdout)

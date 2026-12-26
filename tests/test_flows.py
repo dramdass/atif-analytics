@@ -120,4 +120,66 @@ class TestFlows(unittest.TestCase):
         self.assertEqual(resolve_topics(["Private Fixture Product"],[inert],private_aliases=a),(["agents"],["direct"]))
         self.assertEqual(resolve_topics(["Private Fixture Product"],[inert]),(["unknown"],["unresolved"]))
 
+    def test_observable_unobservable_complementary_suppression_blocks_differencing(self):
+        from pathlib import Path
+        # Attack: observable=11 (10 full + 1 tiny full) and 6 history_only (k=5).
+        # Pooling the smaller history_only=6 stratum with the tiny full=1 stratum
+        # would leave known_obs=10 and leak obs_res = 11 - 10 = 1 < 5.
+        rows=[run(f"f{i}",[user("Build this implementation"),agent("done")]) for i in range(10)]
+        rows.append(run("tiny-obs",[user("Fix the version"),agent("ok",call("pytest"))]))
+        rows+=[run(f"h{i}",[user("Freeze the baseline and compare")],{"capture_kind":"human-input-history","partial_capture":True},"Claude History") for i in range(6)]
+        s,sem=snapshot(rows,5)
+        validate_flow(s,sem)
+        b=s["intervention"]
+        self.assertEqual((b["total"],b["observable"]),(17,11))
+        known_obs=sum(p["count"] for p in b["paths"] if p["capture"]=="full")
+        known_unobs=sum(p["count"] for p in b["paths"] if p["capture"] in ("history_only","message_only"))
+        pool=sum(p["count"] for p in b["paths"] if p["capture"]=="suppressed")
+        self.assertEqual(known_obs,0)
+        self.assertEqual(known_unobs,6)
+        self.assertEqual(pool,11)
+        # Symmetric unobservable attack: 10 history_only + 1 tiny message_only + 6 full.
+        rows2=[run(f"h{i}",[user("Build this implementation")],{"capture_kind":"human-input-history","partial_capture":True},"Claude History") for i in range(10)]
+        rows2.append(run("tiny-unobs",[user("Fix the version")],{"capture_kind":"message-projection","partial_capture":True},"Antigravity"))
+        rows2+=[run(f"f{i}",[user("Freeze the baseline and compare"),agent("done")]) for i in range(6)]
+        s2,sem2=snapshot(rows2,5)
+        validate_flow(s2,sem2)
+        b2=s2["intervention"]
+        self.assertEqual(sum(p["count"] for p in b2["paths"] if p["capture"]=="full"),6)
+        self.assertEqual(sum(p["count"] for p in b2["paths"] if p["capture"]=="suppressed"),11)
+        # Both sides tiny (obs=2 + unobs=3 = 5 >= k) alongside large released strata on both sides.
+        rows3=[run(f"f{i}",[user("Build this implementation"),agent("done")]) for i in range(10)]
+        rows3+=[run(f"tf{i}",[user("Fix the version"),agent("ok",call("pytest"))]) for i in range(2)]
+        rows3+=[run(f"h{i}",[user("Build this implementation")],{"capture_kind":"human-input-history","partial_capture":True},"Claude History") for i in range(10)]
+        rows3+=[run(f"tu{i}",[user("Fix the version")],{"capture_kind":"message-projection","partial_capture":True},"Antigravity") for i in range(3)]
+        s3,sem3=snapshot(rows3,5)
+        validate_flow(s3,sem3)
+        self.assertEqual(s3["intervention"]["paths"],[{"intent":"suppressed","capture":"suppressed","action":"suppressed","next_move":"suppressed","count":25}])
+        # Whole-population observable < k with large unobservable strata remains valid (known_obs == 0).
+        rows4=[run(f"tf{i}",[user("Fix the version"),agent("ok",call("pytest"))]) for i in range(2)]
+        rows4+=[run(f"h{i}",[user("Build this implementation")],{"capture_kind":"human-input-history","partial_capture":True},"Claude History") for i in range(5)]
+        rows4+=[run(f"m{i}",[user("Freeze the baseline and compare")],{"capture_kind":"message-projection","partial_capture":True},"Antigravity") for i in range(5)]
+        s4,sem4=snapshot(rows4,5)
+        validate_flow(s4,sem4)
+        self.assertEqual(sum(p["count"] for p in s4["intervention"]["paths"] if p["capture"]=="full"),0)
+        # validate_flow rejects forged snapshots leaking obs_res=1 < 5 or unobs_res=1 < 5.
+        forged_obs=copy.deepcopy(s)
+        forged_obs["intervention"]["paths"]=[
+            {"intent":"implementation","capture":"full","action":"response_only","next_move":"none","count":10},
+            {"intent":"suppressed","capture":"suppressed","action":"suppressed","next_move":"suppressed","count":7},
+        ]
+        forged_obs["snapshot_digest"]=snapshot_digest(forged_obs)
+        with self.assertRaises(ValueError):validate_flow(forged_obs)
+        forged_unobs=copy.deepcopy(s2)
+        forged_unobs["intervention"]["paths"]=[
+            {"intent":"implementation","capture":"history_only","action":"not_observable","next_move":"none","count":10},
+            {"intent":"suppressed","capture":"suppressed","action":"suppressed","next_move":"suppressed","count":7},
+        ]
+        forged_unobs["snapshot_digest"]=snapshot_digest(forged_unobs)
+        with self.assertRaises(ValueError):validate_flow(forged_unobs)
+        # Checked-in real and synthetic flow snapshots validate cleanly.
+        root=Path(__file__).resolve().parents[1]
+        for flow_rel,sem_rel in (("data/flow-snapshot.json","data/semantic-snapshot.json"),("examples/synthetic-flow.json","examples/synthetic-semantic-flow.json")):
+            validate_flow(json.loads((root/flow_rel).read_text()),json.loads((root/sem_rel).read_text()))
+
 if __name__=="__main__":unittest.main()

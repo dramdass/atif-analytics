@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.8
+
+- Fix single-snapshot k-anonymity residual differencing in `flow.py` by enforcing independent complementary suppression on observable and unobservable pools.
+- Require explicit review on newly emerging project rows (`public_project_update_safe`), retain previously cached settled entries for actively growing sessions without shrinking corpus counts, gate paired publication on lexical/semantic corpus parity, and enforce `semantic.lock -> project.lock` ordering.
+- Harden worker IPC (`select` deadlines, leak-free cleanup, fd-1 protocol isolation, `allow_nan=False`), forward `max_file_bytes` to `trajectories()`, harden `diagnose.py` and `ensure_private_dir`, support Harbor `.gz` v2 detection, and align CI with ATIF-evals v0.1.11 and ATIF Visuals v0.1.7.
+
 ## 0.3.7
 
 - Add configurable `settle_seconds` to defer actively growing transcript files during scans, fixing census drift livelocks.

@@ -52,25 +52,46 @@ def _coarsen_interventions(counts,k):
     The previously published semantic-v2 action margins are exact. If any
     next-move bin is small, release only that stratum's total, so subtracting
     its released paths from its known total cannot identify a rare next bin.
-    Tiny strata are pooled without their labels. If the pool is <k, coarsen
-    another whole released stratum. Only a whole-population pool may be <k.
+    Tiny strata are pooled without their labels. Complementary suppression is
+    enforced independently for observable (capture=="full") and unobservable
+    (capture!="full") pools so subtracting known paths from intervention.observable
+    or total-observable cannot isolate a rare residual. Only a whole-population
+    side total or whole-population pool may remain <k.
     """
     strata={}
     for (intent,capture,action,nxt),n in sorted(counts.items()):
         strata.setdefault((intent,capture,action),{})[nxt]=n
     released={}
-    pooled=0
+    obs_pooled=0
+    unobs_pooled=0
     for key,ns in strata.items():
         total=sum(ns.values())
         if total<k:
-            pooled+=total
+            if key[1]=="full":obs_pooled+=total
+            else:unobs_pooled+=total
         elif any(n<k for n in ns.values()):
             released[key]={SUPPRESSED:total}
         else:
             released[key]=ns
-    if 0<pooled<k and released:
-        key=min(released,key=lambda q:(sum(released[q].values()),q))
-        pooled+=sum(released.pop(key).values())
+    def _pop_smallest(pred):
+        nonlocal obs_pooled,unobs_pooled
+        candidates=[q for q in released if pred(q)]
+        if not candidates:return False
+        key=min(candidates,key=lambda q:(sum(released[q].values()),q))
+        n=sum(released.pop(key).values())
+        if key[1]=="full":obs_pooled+=n
+        else:unobs_pooled+=n
+        return True
+    changed=True
+    while changed:
+        changed=False
+        if 0<obs_pooled<k and _pop_smallest(lambda q:q[1]=="full"):
+            changed=True
+        if 0<unobs_pooled<k and _pop_smallest(lambda q:q[1]!="full"):
+            changed=True
+        if 0<obs_pooled+unobs_pooled<k and _pop_smallest(lambda q:True):
+            changed=True
+    pooled=obs_pooled+unobs_pooled
     paths=[{"intent":key[0],"capture":key[1],"action":key[2],
             "next_move":move,"count":n}
            for key,ns in sorted(released.items()) for move,n in sorted(ns.items())]
@@ -212,8 +233,14 @@ def validate_flow(s,semantic=None):
     req(all(v=={SUPPRESSED} or SUPPRESSED not in v for v in strata.values()))
     req(sum(p["count"] for p in b["paths"])==b["total"])
     known_obs=sum(p["count"] for p in b["paths"] if p["capture"]=="full")
+    known_unobs=sum(p["count"] for p in b["paths"] if p["capture"] in ("history_only","message_only"))
     pool=sum(p["count"] for p in b["paths"] if p["capture"]==SUPPRESSED)
     req(known_obs<=b["observable"]<=known_obs+pool)
+    obs_res=b["observable"]-known_obs
+    unobs_res=pool-obs_res
+    req(known_unobs+unobs_res==b["total"]-b["observable"])
+    req(not (known_obs>0 and 0<obs_res<k))
+    req(not (known_unobs>0 and 0<unobs_res<k))
     t=s["trajectories"];req(table(t,("total","max_inputs","paths")) and count(t["total"]) and t["total"]==s["sessions"] and type(t["max_inputs"]) is int and t["max_inputs"]==MAX_INPUTS and type(t["paths"]) is list)
     seen=set()
     for p in t["paths"]:

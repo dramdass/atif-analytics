@@ -10,6 +10,7 @@ from pathlib import Path
 DEFAULT_MAX_FILE_BYTES = 150_000_000
 _BASE_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW
 _CHUNK_BYTES = 65_536
 
 
@@ -93,15 +94,17 @@ def ensure_private_dir(path):
     """Create or verify a non-symlink directory and tighten permissions to 0o700."""
     p = Path(path)
     try:
-        st = os.lstat(p)
+        fd = os.open(os.fspath(p), _DIR_FLAGS)
     except FileNotFoundError:
         p.mkdir(mode=0o700, parents=True, exist_ok=True)
-        st = os.lstat(p)
-    if stat.S_ISLNK(st.st_mode):
-        raise OSError(errno.ELOOP, "state directory cannot be a symlink", os.fspath(p))
-    if not stat.S_ISDIR(st.st_mode):
-        raise NotADirectoryError(errno.ENOTDIR, "state path is not a directory", os.fspath(p))
-    os.chmod(p, 0o700)
+        fd = os.open(os.fspath(p), _DIR_FLAGS)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, "state path is not a directory", os.fspath(p))
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
     return p
 
 

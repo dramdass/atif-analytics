@@ -5,12 +5,14 @@ roots. Ambiguity abstains. A reference does not prove work on the project.
 Private per-turn labels are cached locally; only thresholded counts leave.
 """
 from __future__ import annotations
+import contextlib
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import time
 from collections import Counter, defaultdict
 
 from .flow import INTERVENTION_INTENTS, ACTIONS, MOVES, semantic_digest, snapshot_digest
@@ -160,43 +162,51 @@ def _fp(path):
     return file_fingerprint(path)
 
 
+def _source_workspace_contexts(key,e,rules,max_bytes=DEFAULT_MAX_FILE_BYTES):
+    """Read only session metadata for a single source entry."""
+    path,fmt,h=key.split("\0");rs=e.get("records",[])
+    found=defaultdict(set)
+    if not rs:return found
+    if _fp(path)!=e["fingerprint"]:raise ValueError("project source changed")
+    if fmt not in ("claude-history","claude-session","codex-session","pi-session"):return found
+    if fmt=="claude-history":
+        raw,st=read_regular_bytes_with_stat(path,max_bytes=max_bytes)
+        if [st.st_mtime_ns,st.st_size,st.st_ctime_ns,st.st_ino]!=e["fingerprint"]:raise ValueError("project source changed")
+        for line in raw.decode("utf-8").splitlines():
+            try:r=json.loads(line);sid=r.get("sessionId");cwd=r.get("project")
+            except (ValueError,AttributeError):continue
+            if isinstance(sid,str) and isinstance(cwd,str):
+                found[hashlib.sha256(("Claude\0"+sid).encode()).hexdigest()].add(workspace_project(cwd,rules))
+    elif len(rs)==1:
+        max_lines=1 if fmt in ("codex-session","pi-session") else 150
+        lines,st=read_regular_lines_prefix(path,max_lines,max_bytes=max_bytes)
+        if [st.st_mtime_ns,st.st_size,st.st_ctime_ns,st.st_ino]!=e["fingerprint"]:raise ValueError("project source changed")
+        if fmt in ("codex-session","pi-session"):
+            try:r=json.loads(lines[0]) if lines else {};meta=r.get("payload",r);cwd=meta.get("cwd")
+            except (ValueError,AttributeError):cwd=None
+            if isinstance(cwd,str):found[rs[0]["id"]].add(workspace_project(cwd,rules))
+        else:
+            # Claude session metadata is in early records. Prefer its
+            # original workspace; do not infer root from tool commands.
+            for line in lines:
+                try:r=json.loads(line);cwd=r.get("cwd")
+                except (ValueError,AttributeError):continue
+                if isinstance(cwd,str):
+                    found[rs[0]["id"]].add(workspace_project(cwd,rules));break
+    if _fp(path)!=e["fingerprint"]:raise ValueError("project source changed")
+    return found
+
+
 def _workspace_contexts(entries,rules,max_bytes=DEFAULT_MAX_FILE_BYTES):
     """Read only session metadata; preserve ambiguity across source captures."""
     found=defaultdict(set)
     for key,e in entries.items():
-        path,fmt,h=key.split("\0");rs=e.get("records",[])
-        if not rs:continue
-        if _fp(path)!=e["fingerprint"]:raise ValueError("project source changed")
-        if fmt not in ("claude-history","claude-session","codex-session","pi-session"):continue
-        if fmt=="claude-history":
-            raw,st=read_regular_bytes_with_stat(path,max_bytes=max_bytes)
-            if [st.st_mtime_ns,st.st_size,st.st_ctime_ns,st.st_ino]!=e["fingerprint"]:raise ValueError("project source changed")
-            for line in raw.decode("utf-8").splitlines():
-                try:r=json.loads(line);sid=r.get("sessionId");cwd=r.get("project")
-                except (ValueError,AttributeError):continue
-                if isinstance(sid,str) and isinstance(cwd,str):
-                    found[hashlib.sha256(("Claude\0"+sid).encode()).hexdigest()].add(workspace_project(cwd,rules))
-        elif len(rs)==1:
-            max_lines=1 if fmt in ("codex-session","pi-session") else 150
-            lines,st=read_regular_lines_prefix(path,max_lines,max_bytes=max_bytes)
-            if [st.st_mtime_ns,st.st_size,st.st_ctime_ns,st.st_ino]!=e["fingerprint"]:raise ValueError("project source changed")
-            if fmt in ("codex-session","pi-session"):
-                try:r=json.loads(lines[0]) if lines else {};meta=r.get("payload",r);cwd=meta.get("cwd")
-                except (ValueError,AttributeError):cwd=None
-                if isinstance(cwd,str):found[rs[0]["id"]].add(workspace_project(cwd,rules))
-            else:
-                # Claude session metadata is in early records. Prefer its
-                # original workspace; do not infer root from tool commands.
-                for line in lines:
-                    try:r=json.loads(line);cwd=r.get("cwd")
-                    except (ValueError,AttributeError):continue
-                    if isinstance(cwd,str):
-                        found[rs[0]["id"]].add(workspace_project(cwd,rules));break
-        if _fp(path)!=e["fingerprint"]:raise ValueError("project source changed")
+        for sid,values in _source_workspace_contexts(key,e,rules,max_bytes=max_bytes).items():
+            found[sid].update(values)
     return {sid:next(iter(values)) for sid,values in found.items() if len(values)==1}
 
 
-def refresh_projects(config,semantic):
+def refresh_projects(config,semantic,*,now_ns=None,_semantic_locked=False):
     """Create an input-aligned, aggregate-only project companion snapshot.
 
     Reuse the complete semantic cache's precise deduplication and turn labels.
@@ -204,71 +214,105 @@ def refresh_projects(config,semantic):
     """
     from .adapters import trajectories
     from .semantic import dedup_semantic, interaction_windows, human_text, aggregate_semantic
-    from .cli import atomic
+    from .cli import atomic, settle_window_ns
     options=config["projects"];rules=compile_projects(options["public"])
     k=options.get("min_sessions",5)
     max_bytes=int(config.get("max_file_bytes",DEFAULT_MAX_FILE_BYTES))
+    settle_ns=settle_window_ns(config)
+    scan_now=time.time_ns() if now_ns is None else now_ns
     allowed=options.get("publish_ids")
     if not isinstance(allowed,list) or not allowed or not all(x in rules for x in allowed):
         raise ValueError("explicit public project IDs required")
     state=ensure_private_dir(Path(config["state_dir"]).expanduser())
-    with open_lock_file(state/"project.lock") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        entries=read_regular_json(state/"semantic-cache.json")["entries"]
-        rows=dedup_semantic([r for e in entries.values() for r in e.get("records",[])])
-        check=aggregate_semantic(rows,semantic["coverage"])
-        if semantic_digest(check)!=semantic_digest(semantic):raise ValueError("project cache and semantic snapshot differ")
-        selected={r["id"]:r for r in rows}
-        contexts=_workspace_contexts(entries,rules,max_bytes=max_bytes)
-        identity=hashlib.sha256(json.dumps([PROJECT_CACHE,options["public"]],sort_keys=True).encode()).hexdigest()
-        path=state/"project-cache.json";old=read_regular_json(path) if path.exists() else {}
-        prior=old.get("records",{}) if old.get("identity")==identity else {}
-        active={};output=[]
-        for key,e in sorted(entries.items()):
-            source,fmt,h=key.split("\0")
-            chosen={r["id"]:r for r in e.get("records",[]) if r["id"] not in active and selected.get(r["id"])==r}
-            if not chosen:continue
-            fp=_fp(source)
-            if fp!=e["fingerprint"]:raise ValueError("project source changed")
-            if fp[1]>max_bytes:raise ValueError("project source exceeds max_file_bytes")
-            signatures={sid:hashlib.sha256(json.dumps([key,e["fingerprint"],r],sort_keys=True,separators=(",",":")).encode()).hexdigest() for sid,r in chosen.items()}
-            fresh={sid:r for sid,r in chosen.items() if prior.get(sid,{}).get("signature")!=signatures[sid]}
-            results={}
-            if fresh:
-                for obj in trajectories(Path(source),fmt):
-                    sid=_key(obj,h)
-                    if sid not in fresh:continue
-                    r=fresh[sid]
-                    step_indices=[];matches=[]
-                    for i,step in enumerate(obj["steps"]):
-                        if isinstance(step,dict) and (text:=human_text(step)):
-                            step_indices.append(i);matches.append(explicit_project(text,rules))
-                    if len(step_indices)!=r["inputs"] or len(r["turn_index"])!=r["inputs"]:raise ValueError("project turn alignment failed")
-                    windows=list(interaction_windows(obj,r["capture"],step_indices))
-                    actions=[w.action for w in windows]
-                    results[sid]={"signature":signatures[sid],"matches":matches,"actions":actions}
-            if _fp(source)!=e["fingerprint"]:raise ValueError("project source changed during replay")
-            for sid,r in chosen.items():
-                c=results.get(sid,prior.get(sid))
-                if not c or c.get("signature")!=signatures[sid] or len(c["matches"])!=r["inputs"] or len(c["actions"])!=r["inputs"]:raise ValueError("project replay missing record")
-                active[sid]=c
-                items=[]
-                for direct,move,action in zip(c["matches"],r["turn_index"],c["actions"]):
-                    if direct=="mixed":slug=method=None
-                    elif direct in rules:slug,method=direct,"direct"
-                    elif contexts.get(sid) in rules:slug,method=contexts[sid],"workspace"
-                    else:slug=method=None
-                    items.append((slug,method,move["intent"],action))
-                output.append({"id":sid,"items":items})
-        if set(active)!=set(selected):raise ValueError("project replay incomplete")
-        # Verify every source with selected records remained stable, including
-        # history metadata from sessions superseded by fuller trajectories.
-        for key,e in entries.items():
-            if e.get("records") and _fp(key.split("\0")[0])!=e["fingerprint"]:raise ValueError("project source changed")
-        snapshot=aggregate_projects(output,semantic,k,set(allowed))
-        atomic(path,{"identity":identity,"records":active})
-        atomic(state/"project-snapshot.json",snapshot)
-        return snapshot
+    sem_ctx=contextlib.nullcontext() if _semantic_locked else open_lock_file(state/"semantic.lock")
+    with sem_ctx as sem_lock:
+        if sem_lock is not None:
+            fcntl.flock(sem_lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+        with open_lock_file(state/"project.lock") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            entries=read_regular_json(state/"semantic-cache.json")["entries"]
+            rows=dedup_semantic([r for e in entries.values() for r in e.get("records",[])])
+            check=aggregate_semantic(rows,semantic["coverage"])
+            if semantic_digest(check)!=semantic_digest(semantic):raise ValueError("project cache and semantic snapshot differ")
+            selected={r["id"]:r for r in rows}
+            identity=hashlib.sha256(json.dumps([PROJECT_CACHE,options["public"]],sort_keys=True).encode()).hexdigest()
+            path=state/"project-cache.json";old=read_regular_json(path) if path.exists() else {}
+            prior=old.get("records",{}) if old.get("identity")==identity else {}
+            prior_contexts=old.get("contexts",{}) if old.get("identity")==identity else {}
+            def _is_unsettled(source):
+                if settle_ns<=0:return False
+                return (scan_now-_fp(source)[0])<settle_ns
+            found=defaultdict(set);new_contexts={};retained_unsettled=set()
+            for key,e in sorted(entries.items()):
+                if not e.get("records"):continue
+                source=key.split("\0",1)[0]
+                cached_ctx=prior_contexts.get(key)
+                can_use_cached=(
+                    isinstance(cached_ctx,dict)
+                    and cached_ctx.get("fingerprint")==e["fingerprint"]
+                    and isinstance(cached_ctx.get("values"),dict)
+                    and all(isinstance(sid,str) and isinstance(vals,list) and all(v is None or v in rules for v in vals)
+                            for sid,vals in cached_ctx["values"].items())
+                )
+                if can_use_cached and _is_unsettled(source):
+                    retained_unsettled.add(key)
+                    new_contexts[key]=cached_ctx
+                    for sid,vals in cached_ctx["values"].items():
+                        found[sid].update(vals)
+                else:
+                    src_found=_source_workspace_contexts(key,e,rules,max_bytes=max_bytes)
+                    serialized={sid:sorted(vals,key=lambda x:(x is None,x or "")) for sid,vals in sorted(src_found.items())}
+                    new_contexts[key]={"fingerprint":e["fingerprint"],"values":serialized}
+                    for sid,vals in src_found.items():
+                        found[sid].update(vals)
+            contexts={sid:next(iter(values)) for sid,values in found.items() if len(values)==1}
+            active={};output=[]
+            for key,e in sorted(entries.items()):
+                source,fmt,h=key.split("\0")
+                chosen={r["id"]:r for r in e.get("records",[]) if r["id"] not in active and selected.get(r["id"])==r}
+                if not chosen:continue
+                signatures={sid:hashlib.sha256(json.dumps([key,e["fingerprint"],r],sort_keys=True,separators=(",",":")).encode()).hexdigest() for sid,r in chosen.items()}
+                fresh={sid:r for sid,r in chosen.items() if prior.get(sid,{}).get("signature")!=signatures[sid]}
+                results={}
+                if key not in retained_unsettled or fresh:
+                    fp=_fp(source)
+                    if fp!=e["fingerprint"]:raise ValueError("project source changed")
+                    if fp[1]>max_bytes:raise ValueError("project source exceeds max_file_bytes")
+                    if fresh:
+                        for obj in trajectories(Path(source),fmt,max_bytes=max_bytes):
+                            sid=_key(obj,h)
+                            if sid not in fresh:continue
+                            r=fresh[sid]
+                            step_indices=[];matches=[]
+                            for i,step in enumerate(obj["steps"]):
+                                if isinstance(step,dict) and (text:=human_text(step)):
+                                    step_indices.append(i);matches.append(explicit_project(text,rules))
+                            if len(step_indices)!=r["inputs"] or len(r["turn_index"])!=r["inputs"]:raise ValueError("project turn alignment failed")
+                            windows=list(interaction_windows(obj,r["capture"],step_indices))
+                            actions=[w.action for w in windows]
+                            results[sid]={"signature":signatures[sid],"matches":matches,"actions":actions}
+                    if _fp(source)!=e["fingerprint"]:raise ValueError("project source changed during replay")
+                for sid,r in chosen.items():
+                    c=results.get(sid,prior.get(sid))
+                    if not c or c.get("signature")!=signatures[sid] or len(c["matches"])!=r["inputs"] or len(c["actions"])!=r["inputs"]:raise ValueError("project replay missing record")
+                    active[sid]=c
+                    items=[]
+                    for direct,move,action in zip(c["matches"],r["turn_index"],c["actions"]):
+                        if direct=="mixed":slug=method=None
+                        elif direct in rules:slug,method=direct,"direct"
+                        elif contexts.get(sid) in rules:slug,method=contexts[sid],"workspace"
+                        else:slug=method=None
+                        items.append((slug,method,move["intent"],action))
+                    output.append({"id":sid,"items":items})
+            if set(active)!=set(selected):raise ValueError("project replay incomplete")
+            # Verify every settled source with selected records remained stable, including
+            # history metadata from sessions superseded by fuller trajectories.
+            for key,e in entries.items():
+                if e.get("records") and key not in retained_unsettled and _fp(key.split("\0")[0])!=e["fingerprint"]:raise ValueError("project source changed")
+            snapshot=aggregate_projects(output,semantic,k,set(allowed))
+            atomic(path,{"identity":identity,"records":active,"contexts":new_contexts})
+            atomic(state/"project-snapshot.json",snapshot)
+            return snapshot
 
 
 def public_project_update_safe(previous,current):
@@ -278,15 +322,16 @@ def public_project_update_safe(previous,current):
     alone is insufficient. For each changed existing row require a change
     of at least k distinct associated sessions, plus at least k in each
     changed disclosed integer count and each changed complementary bin.
-    Removed rows require explicit review. Newly emitted rows have already
-    passed the snapshot's distinct-session floor. This reduces temporal
-    differencing risk; it is not a formal differential-privacy guarantee.
+    Removed rows, newly emitted rows, and newly disclosed cells all require
+    explicit review so a suppressed project at k-1 sessions cannot emerge
+    on a single new session. This reduces temporal differencing risk; it is
+    not a formal differential-privacy guarantee.
     """
     if current["privacy"]["min_sessions"]<previous["privacy"]["min_sessions"]:return False
     k=max(previous["privacy"]["min_sessions"],current["privacy"]["min_sessions"])
     before={r["id"]:r for r in previous["projects"]}
     after={r["id"]:r for r in current["projects"]}
-    if not set(before)<=set(after):return False
+    if set(before)!=set(after):return False
     for slug,old in before.items():
         new=after[slug]
         if old==new:continue

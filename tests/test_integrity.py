@@ -15,14 +15,18 @@ class IntegrityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);q=p/"trial"/"agent";q.mkdir(parents=True);f=q/"trajectory.json";fixture(f,"a")
             before=file_fingerprint(p);fixture(f,"b");self.assertNotEqual(before,file_fingerprint(p))
+            for gz_name in ("trajectory.atif.jsonl.gz","trajectory.atif-e.jsonl.gz"):
+                prev=file_fingerprint(p)
+                (q/gz_name).write_bytes(b"gz-payload")
+                self.assertNotEqual(prev,file_fingerprint(p))
 
     def test_new_source_and_changed_current_source_retains_last_good(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);a=p/"a.json";fixture(a,"a");state=p/"state";cfg=p/"config.ini"
             cfg.write_text(json.dumps({"state_dir":str(state),"sources":[{"format":"atif","harness":"ATIF","globs":[str(p/"*.json")]}]}))
             old=refresh(cfg,10)
-            def changed(path,fmt):
-                yield from trajectories(path,fmt)
+            def changed(path,fmt,**kwargs):
+                yield from trajectories(path,fmt,**kwargs)
                 fixture(path,"changed")
                 fixture(p/"b.json","b")
             fixture(a,"a2")
@@ -166,6 +170,20 @@ class IntegrityTests(unittest.TestCase):
             state_link=p/"state-link";os.symlink(state,state_link)
             cfg_path.write_text(json.dumps({"state_dir":str(state_link),"sources":[{"format":"atif","harness":"ATIF","globs":[str(real)]}]}))
             with self.assertRaises(OSError):refresh(cfg_path,10)
+            # Dangling symlink and regular file rejected by ensure_private_dir.
+            from atif_analytics.safe_io import ensure_private_dir
+            dangling=p/"dangling-state";os.symlink(p/"does-not-exist",dangling)
+            with self.assertRaises(OSError):ensure_private_dir(dangling)
+            with self.assertRaises(NotADirectoryError):ensure_private_dir(real)
+            # refresh forwards max_file_bytes to trajectories.
+            seen_max=[]
+            def spy(path,fmt,**kwargs):
+                seen_max.append(kwargs.get("max_bytes"))
+                yield from trajectories(path,fmt,**kwargs)
+            state2=p/"state2"
+            cfg_path.write_text(json.dumps({"state_dir":str(state2),"max_file_bytes":2048,"sources":[{"format":"atif","harness":"ATIF","globs":[str(real)]}]}))
+            with patch("atif_analytics.cli.trajectories",spy):refresh(cfg_path,10)
+            self.assertEqual(seen_max,[2048])
 
     def test_litellm_local_cost_map_set_on_import(self):
         import os,subprocess,sys
