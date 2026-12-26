@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: dramdass/atif-evals
-          ref: f39f4877f52bcd57ddec8266049f29f25a79eb5d # v0.1.8
+          ref: 6d0d94d856f82dbe5e2889af10a7848845c96259 # v0.1.9
           path: evals-upstream
           persist-credentials: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5

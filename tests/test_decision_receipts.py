@@ -12,14 +12,14 @@ import unittest
 class DecisionReceiptTests(unittest.TestCase):
     def test_shared_join_and_fail_closed(self):
         try:
-            from atif_evals.receipts import SCHEMA,DIGEST,raw_digest,join
+            from atif_evals.receipts import SCHEMA,DIGEST,raw_digest,join,open_directory
         except ImportError:
-            self.skipTest("requires atif-evals v0.1.8")
+            self.skipTest("requires atif-evals v0.1.9")
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);traces=root/"traces";traces.mkdir()
             decision="f"*64
             trace={"schema_version":"ATIF-v1.8","trajectory_id":"private-id","agent":{"name":"synthetic","version":"1"},
-                   "extra":{"partial_capture":True,"capture_kind":"decision-candidate-only","decision_id":decision},
+                   "extra":{"partial_capture":True,"capture_kind":"decision-candidate-only","decision_id":decision,"numeric":0.0},
                    "steps":[{"step_id":1,"source":"user","message":"PRIVATE_SENTINEL"},{"step_id":2,"source":"agent","message":"claim success"}]}
             (traces/"candidate.json").write_text(json.dumps(trace))
             receipt=root/"receipt.json"
@@ -32,6 +32,13 @@ class DecisionReceiptTests(unittest.TestCase):
             self.assertNotIn("private-id",result.stdout)
             self.assertNotIn("PRIVATE_SENTINEL",result.stdout)
             self.assertEqual(json.loads(result.stdout)["full_trajectory_eligible"],0)
+            candidate=traces/"candidate.json"
+            original=candidate.read_text()
+            candidate.write_text(original.replace('"numeric": 0.0','"numeric": 1e-9999'))
+            bad_number=subprocess.run(command,capture_output=True,text=True)
+            self.assertNotEqual(bad_number.returncode,0)
+            self.assertEqual(bad_number.stdout,"")
+            candidate.write_text(original)
             receipt.write_bytes(raw.replace(b"failed",b"passed"))
             bad=subprocess.run(command,capture_output=True,text=True)
             self.assertNotEqual(bad.returncode,0)
