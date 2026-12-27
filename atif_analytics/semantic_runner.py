@@ -4,7 +4,7 @@ from pathlib import Path
 from .cli import GH_TIMEOUT,atomic,encode_github_branch,expand_sources,file_fingerprint,snapshots_substantively_equal,validate_github_target
 from .adapters import trajectories
 from .core import validate_snapshot
-from .flow import SCHEMA as FLOW_SCHEMA, aggregate_flow, validate_flow
+from .flow import SCHEMA as FLOW_SCHEMA, aggregate_flow, paired_privacy_audit, validate_flow
 from .safe_io import DEFAULT_MAX_FILE_BYTES,ensure_private_dir,open_lock_file,read_regular_json
 from .semantic import CLASSIFIER,EmbedClient,ResidualClient,analyze_run,aggregate_semantic,validate_semantic,dedup_semantic,compile_private_aliases
 
@@ -150,6 +150,8 @@ def refresh_semantic(config_path,limit=250,*,now_ns=None,_locked=False):
         if complete(s):
             flow=aggregate_flow(rows,s,k=flow_k)
             validate_semantic(s);validate_flow(flow,s)
+            if not paired_privacy_audit(s,flow)["ok"]:
+                raise ValueError("paired privacy audit failed")
             previous=state/"semantic-snapshot.json"
             if previous.exists() and read_regular_json(previous).get("inputs",0)>s["inputs"]:
                 # A completed smaller census is available for explicit review,
@@ -197,6 +199,8 @@ def publish_semantic(snapshot,repo,user,flow=None,project=None,public=None,branc
             return "incomplete scan; previous snapshot retained"
         if (public["inputs"],public["sessions"])!=(snapshot["inputs"],snapshot["sessions"]):
             return "lexical and semantic corpus differ; previous public snapshots retained"
+    if not paired_privacy_audit(snapshot,flow,project,public=public)["ok"]:
+        raise ValueError("paired privacy audit failed")
     validate_github_target(repo,user)
     if branch is not None:
         encode_github_branch(branch)

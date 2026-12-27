@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 TOPICS = ("inference", "agents", "world", "cloud", "writing", "mixed", "unknown")
 STEERING = ("correction", "direction", "evidence", "hypothesis")
 HARNESSES = ("Claude","Claude History", "Codex", "Pi", "Gemini", "Antigravity", "OTel", "ATIF", "Harbor", "OpenAI", "Inspect")
+SOURCE_HARNESSES = (*HARNESSES, "Other")
+MIN_COUNT = 5
+MIN_SESSIONS = 5
 PATTERNS = {
     "inference": r"\b(?:inference|serving|vllm|sglang|tgi|gpu|cuda|kv.cache|prefill|decode|throughput|latency|modelplane|tensor.parallel|quantiz\w+|batching|accelerator|checkpoint.serving)\b",
     "agents": r"\b(?:agent\w*|harness\w*|eval\w*|verifier|benchmark\w*|atif|harbor|trajectory|rollout|reward|post.training|fine.tun\w+|sft|grpo|rlhf|tool.call|task.router|orchestrat\w+)\b",
@@ -139,7 +142,62 @@ def summarize_trajectory(obj, harness):
             "steering":dict(sc),"controls":sum(bool(CONTROL.search(m)) for m,_ in messages),
             "first":min(dates) if dates else None,"last":max(dates) if dates else None}
 
-def aggregate(records,coverage):
+def harness_capture_kind(harness):
+    if harness=="Claude History":return "history_only"
+    if harness=="Antigravity":return "message_only"
+    return "full"
+
+def pool_sources(counts,sess,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
+    """Pool rare harnesses into Other with capture-kind-aligned complementary suppression."""
+    kept=[]
+    sup_inputs=Counter()
+    sup_sessions=Counter()
+    for h in HARNESSES:
+        if h not in counts:continue
+        ci,cs=counts[h],sess[h]
+        cap=harness_capture_kind(h)
+        if ci<min_count or cs<min_sessions:
+            sup_inputs[cap]+=ci;sup_sessions[cap]+=cs
+        else:
+            kept.append({"harness":h,"inputs":ci,"sessions":cs})
+    # Phase 1: complementary suppression within each capture kind so subtracting
+    # kept harnesses from flow.trajectories per capture kind cannot recover a sub-k harness.
+    for cap in ("full","history_only","message_only"):
+        while sup_inputs[cap]>0 and (sup_inputs[cap]<min_count or sup_sessions[cap]<min_sessions):
+            same_cap=[r for r in kept if harness_capture_kind(r["harness"])==cap]
+            if not same_cap:break
+            victim=min(same_cap,key=lambda r:(r["sessions"],r["inputs"],r["harness"]))
+            kept.remove(victim)
+            sup_inputs[cap]+=victim["inputs"]
+            sup_sessions[cap]+=victim["sessions"]
+    # Phase 2: global Other floor if a capture kind had no kept partner to absorb it.
+    other_inputs=sum(sup_inputs.values())
+    other_sessions=sum(sup_sessions.values())
+    while other_inputs>0 and (other_inputs<min_count or other_sessions<min_sessions) and kept:
+        cap_counts=Counter(harness_capture_kind(r["harness"]) for r in kept)
+        victim=min(
+            kept,
+            key=lambda r:(
+                cap_counts[harness_capture_kind(r["harness"])]>1,
+                r["sessions"],
+                r["inputs"],
+                r["harness"],
+            ),
+        )
+        kept.remove(victim)
+        cap=harness_capture_kind(victim["harness"])
+        sup_inputs[cap]+=victim["inputs"]
+        sup_sessions[cap]+=victim["sessions"]
+        other_inputs+=victim["inputs"]
+        other_sessions+=victim["sessions"]
+    sources=list(kept)
+    if other_inputs>0:
+        sources.append({"harness":"Other","inputs":other_inputs,"sessions":other_sessions})
+    return sources
+
+def aggregate(records,coverage,*,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
+    if type(min_count) is not int or min_count<MIN_COUNT or type(min_sessions) is not int or min_sessions<MIN_SESSIONS:
+        raise ValueError("min_count and min_sessions must be integers >= 5")
     dedup={}
     def rank(rec):
         # Full trajectories take precedence over a history-only projection, even
@@ -160,15 +218,16 @@ def aggregate(records,coverage):
             "inputs":sum(topics.values()),"sessions":len(rows),"first_date":min(ds) if ds else None,"last_date":max(ds) if ds else None,
             "topics":{k:topics[k] for k in TOPICS},"steering":{k:steers[k] for k in STEERING},
             "strict_controls":{"inputs":controls,"sessions":control_sessions},
-            "sources":[{"harness":h,"inputs":inputs_by[h],"sessions":sessions_by[h]} for h in HARNESSES if h in inputs_by],
+            "sources":pool_sources(inputs_by,sessions_by,min_count=min_count,min_sessions=min_sessions),
             "coverage":{k:int(coverage.get(k,0)) for k in ("discovered","processed","failed","skipped","pending")}}
-    validate_snapshot(result)
+    validate_snapshot(result,min_count=min_count,min_sessions=min_sessions)
     return result
-def validate_snapshot(s):
+def validate_snapshot(s,*,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
     """Reject arbitrary keys, paths, identifiers, prose or inconsistent counts before publishing."""
     def count(x):return type(x) is int and x>=0
     def require(condition):
         if not condition:raise ValueError("invalid public snapshot")
+    require(type(min_count) is int and min_count>=MIN_COUNT and type(min_sessions) is int and min_sessions>=MIN_SESSIONS)
     require(type(s) is dict and set(s)=={"schema","classifier","generated_at","inputs","sessions","first_date","last_date","topics","steering","strict_controls","sources","coverage"})
     require(s["schema"]=="atif-analytics/v1" and s["classifier"]=="local-rules-v1")
     require(isinstance(s["generated_at"],str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",s["generated_at"]))
@@ -178,7 +237,11 @@ def validate_snapshot(s):
     require(set(s["steering"])==set(STEERING) and all(count(x) for x in s["steering"].values()) and sum(s["steering"].values())<=s["inputs"])
     require(set(s["strict_controls"])=={"inputs","sessions"} and all(count(x) for x in s["strict_controls"].values()) and s["strict_controls"]["inputs"]<=s["inputs"] and s["strict_controls"]["sessions"]<=s["sessions"])
     require(isinstance(s["sources"],list))
-    require(all(set(r)=={"harness","inputs","sessions"} and r["harness"] in HARNESSES and count(r["inputs"]) and count(r["sessions"]) for r in s["sources"]))
+    for r in s["sources"]:
+        require(type(r) is dict and set(r)=={"harness","inputs","sessions"} and r["harness"] in SOURCE_HARNESSES)
+        require(count(r["inputs"]) and count(r["sessions"]) and r["inputs"]>0 and r["sessions"]>0 and r["sessions"]<=r["inputs"])
+        whole_other=(len(s["sources"])==1 and r["harness"]=="Other" and r["inputs"]==s["inputs"] and r["sessions"]==s["sessions"])
+        require((r["inputs"]>=min_count and r["sessions"]>=min_sessions) or whole_other)
     require(len({r["harness"] for r in s["sources"]})==len(s["sources"]) and sum(r["inputs"] for r in s["sources"])==s["inputs"] and sum(r["sessions"] for r in s["sources"])==s["sessions"])
     require(set(s["coverage"])=={"discovered","processed","failed","skipped","pending"} and all(count(x) for x in s["coverage"].values()))
     require(sum(s["coverage"][k] for k in ("processed","failed","skipped","pending"))==s["coverage"]["discovered"])

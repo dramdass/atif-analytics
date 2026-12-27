@@ -366,8 +366,9 @@ class TestSemantic(unittest.TestCase):
                 "by_intent":by_intent,"capture":capture,"flow":record_paths(capture,moves,actions),
             }
 
-        # 2. Sources pooling: Pi (1,1) + Antigravity (12,6) + Claude (60,10) + Claude History (50,10)
-        #    -> Pi pools with smallest kept harness (Antigravity) into Other (13,7).
+        # 2. Capture-kind-aligned sources pooling: Pi (full, 1, 1) + Claude (full, 65, 10)
+        #    + Antigravity (message_only, 12, 6) + Claude History (history_only, 50, 10)
+        #    -> Pi pools within capture kind 'full' with Claude into Other (66, 11); Antigravity stays kept.
         recs=[]
         for i in range(10):
             recs.append(mk(f"c{i}","Claude","full",[
@@ -410,11 +411,12 @@ class TestSemantic(unittest.TestCase):
         s=aggregate_semantic(recs,{"discovered":len(recs),"processed":len(recs)})
         self.assertEqual(s["schema"],SCHEMA)
         self.assertEqual(s["privacy"],{"min_count":5,"min_sessions":5,"cross_artifact":"joint-v1"})
-        # Pi pooled with Antigravity into Other (13 inputs, 7 sessions)
+        # Pi pooled within 'full' capture kind with Claude into Other (66 inputs, 11 sessions)
         src_map={r["harness"]:(r["inputs"],r["sessions"]) for r in s["sources"]}
         self.assertNotIn("Pi",src_map)
-        self.assertNotIn("Antigravity",src_map)
-        self.assertEqual(src_map["Other"],(13,7))
+        self.assertNotIn("Claude",src_map)
+        self.assertEqual(src_map["Antigravity"],(12,6))
+        self.assertEqual(src_map["Other"],(66,11))
         # Formal: inputs=30, sessions=10, history_only=20 disclosed, model_check_activity=2 -> None
         self.assertEqual(s["formal"],{"inputs":30,"sessions":10,"history_only":20,"model_check_activity":None})
         # Sub-k cells suppressed; row and col complementary suppression applied
@@ -500,3 +502,30 @@ class TestSemantic(unittest.TestCase):
             aggregate_semantic([],{"discovered":0},min_count=4)
         with self.assertRaises(ValueError):
             aggregate_semantic([],{"discovered":0},min_sessions=4)
+
+        # 7. Single-null zero-cell subtraction leak regression:
+        #    A row with only one positive cell (hypothesis.no_response=2) and all other cells 0
+        #    must ALSO suppress a zero-valued cell in an active column so null_add >= 2, null_col >= 2!
+        zero_recs=[mk(f"zc{i}","Claude","full",[
+            ("correction","tool_activity"),("correction","response_only"),
+            ("implementation","tool_activity"),("implementation","response_only"),
+        ]) for i in range(8)]
+        zero_recs+=[mk(f"zh{i}","Claude","full",[("hypothesis","no_response")]) for i in range(2)]
+        s_zero=aggregate_semantic(zero_recs,{"discovered":len(zero_recs),"processed":len(zero_recs)})
+        validate_semantic(s_zero)
+        hyp_nulls=sum(1 for q in FOLLOW[:-1] if s_zero["by_intent"]["hypothesis"][q] is None)
+        self.assertGreaterEqual(hyp_nulls,2)
+        nr_nulls=sum(1 for k in INTERVENTIONS if s_zero["by_intent"][k]["no_response"] is None)
+        self.assertGreaterEqual(nr_nulls,2)
+        # Forged snapshot with disclosed==0 and single null cell in an active multi-col/row table is rejected!
+        forged_single_null=copy.deepcopy(s_zero)
+        for k in INTERVENTIONS:
+            for q in FOLLOW:
+                forged_single_null["by_intent"][k][q]=0
+        forged_single_null["by_intent"]["correction"]["tool_activity"]=8
+        forged_single_null["by_intent"]["correction"]["response_only"]=8
+        forged_single_null["by_intent"]["implementation"]["tool_activity"]=8
+        forged_single_null["by_intent"]["implementation"]["response_only"]=8
+        forged_single_null["by_intent"]["hypothesis"]["no_response"]=None  # single null in row & col with disclosed=0!
+        with self.assertRaises(ValueError):
+            validate_semantic(forged_single_null)

@@ -56,8 +56,11 @@ class TestFlows(unittest.TestCase):
         self.assertEqual(s["intervention"]["total"],7)
 
     def test_repeated_intent_and_suppress_entire_stratum(self):
+        # Use a non-intervention rare next_move ("what is the status?" -> question) so the
+        # 2D by_intent table has no separate 1-count intervention cell while the next_move
+        # split inside implementation/full/response_only has a rare 1-count bin.
         rows=[run(str(i),[user("Build one prototype"),agent("done"),user(next_move)])
-              for i,next_move in enumerate(["Fix the task"]*6+["what if we test this"])]
+              for i,next_move in enumerate(["Fix the task"]*6+["what is the status?"])]
         s,sem=snapshot(rows,5)
         # Same action stratum has a rare next label. Releasing correction=6
         # and suppressing only the rare count would reveal it by subtraction.
@@ -337,7 +340,9 @@ class TestFlows(unittest.TestCase):
         self.assertEqual(sem["privacy"],{"min_count":5,"min_sessions":5,"cross_artifact":"joint-v1"})
         src_map={r["harness"]:(r["inputs"],r["sessions"]) for r in sem["sources"]}
         self.assertNotIn("Pi",src_map)
-        self.assertEqual(src_map["Other"],(228,10))
+        self.assertNotIn("Claude",src_map)
+        self.assertEqual(src_map["Antigravity"],(227,9))
+        self.assertEqual(src_map["Other"],(1791,46))
         self.assertIsNone(sem["formal"]["model_check_activity"])
         self.assertEqual(sem["formal"]["history_only"],20)
         for row in sem["by_intent"].values():
@@ -346,5 +351,95 @@ class TestFlows(unittest.TestCase):
         audit=paired_privacy_audit(sem,flow,proj)
         self.assertTrue(audit["ok"],audit)
         self.assertEqual(audit["findings"],[])
+
+    def test_capture_aligned_source_flow_coupling_and_intent_resolution_suppression(self):
+        from atif_analytics.core import aggregate as agg_public, summarize_trajectory
+        from atif_analytics.flow import paired_privacy_audit, semantic_digest
+        # 1. Capture-kind tie-break case: Pi (1 full, no other full harness) +
+        #    Antigravity (6 message_only, 6 inputs) + Claude History (6 history_only, 12 inputs).
+        #    semantic.sources absorbs Antigravity with Pi into Other(7), leaving Claude History(6).
+        #    flow.trajectories MUST pool full + message_only into suppressed(7) rather than
+        #    alphabetically pooling history_only, preventing Other(7) - message_only(6) = Pi(1)!
+        rows=[run("pi0",[user("Build a prototype"),agent("done")],harness="Pi")]
+        rows+=[run(f"a{i}",[user("Build a prototype")],{"capture_kind":"message-projection","partial_capture":True},"Antigravity") for i in range(6)]
+        rows+=[run(f"h{i}",[user("Build a prototype"),user("Fix the result")],{"capture_kind":"human-input-history","partial_capture":True},"Claude History") for i in range(6)]
+        f,sem=snapshot(rows,5)
+        validate_flow(f,sem)
+        self.assertEqual({r["harness"]:r["sessions"] for r in sem["sources"]},{"Claude History":6,"Other":7})
+        traj_caps={p["capture"] for p in f["trajectories"]["paths"]}
+        self.assertEqual(traj_caps,{"history_only","suppressed"})
+        audit=paired_privacy_audit(sem,f)
+        self.assertTrue(audit["ok"],audit)
+        # Tampering trajectories to release message_only=6 and pool history_only+full=7 fails validate_flow!
+        bad_f=copy.deepcopy(f)
+        bad_f["trajectories"]["paths"]=[
+            {"capture":"message_only","moves":["implementation","end_of_capture"],"count":6},
+            {"capture":"suppressed","moves":["suppressed"],"count":7},
+        ]
+        bad_f["snapshot_digest"]=snapshot_digest(bad_f)
+        with self.assertRaises(ValueError):
+            validate_flow(bad_f,sem)
+        # Also test cross-capture pooling leak (Pi:1 + Antigravity:9 -> Other:10 while flow releases full=205, kept_full=204):
+        forged_sem=copy.deepcopy(sem)
+        forged_sem["sources"]=[{"harness":"Claude","inputs":1,"sessions":0}] # invalid anyway
+        # Valid standalone semantic-v3 where sources has Claude(6), Claude History(6), Other(7)
+        # while flow trajectories has full(7), history_only(6), message_only(6) -> diff['full'] = 1 < 5!
+        rows2=[run(f"c{i}",[user("Build a prototype"),agent("done")],harness="Claude") for i in range(6)]
+        rows2.append(run("pi1",[user("Build a prototype"),agent("done")],harness="Pi"))
+        rows2+=[run(f"a{i}",[user("Build a prototype")],{"capture_kind":"message-projection","partial_capture":True},"Antigravity") for i in range(6)]
+        rows2+=[run(f"h{i}",[user("Build a prototype")],{"capture_kind":"human-input-history","partial_capture":True},"Claude History") for i in range(6)]
+        f2,sem2=snapshot(rows2,5)
+        self.assertTrue(paired_privacy_audit(sem2,f2)["ok"])
+        bad_sem2=copy.deepcopy(sem2)
+        bad_sem2["sources"]=[
+            {"harness":"Claude","inputs":6,"sessions":6},
+            {"harness":"Claude History","inputs":6,"sessions":6},
+            {"harness":"Other","inputs":7,"sessions":7},
+        ]
+        bad_f2=copy.deepcopy(f2)
+        bad_f2["semantic_digest"]=semantic_digest(bad_sem2)
+        bad_f2["snapshot_digest"]=snapshot_digest(bad_f2)
+        with self.assertRaises(ValueError):
+            validate_flow(bad_f2,bad_sem2)
+
+        # 2. flow.intent_resolution complementary suppression when 0 < explicit_other < k or 0 < abstained < k.
+        rows3=[run(f"s{i}",[user("Build a prototype"),agent("done"),user("opaque phrase")]) for i in range(6)]
+        rows3.append(run("e0",[user("Build a prototype"),agent("done"),user("thanks")]))  # explicit_other = 1 < 5
+        f3,sem3=snapshot(rows3,5)
+        validate_flow(f3,sem3)
+        self.assertEqual(f3["intent_resolution"]["classified"],7)
+        self.assertIsNone(f3["intent_resolution"]["explicit_other"])
+        self.assertIsNone(f3["intent_resolution"]["abstained"])
+        self.assertTrue(paired_privacy_audit(sem3,f3)["ok"])
+        # Single-null or sub-k non-null intent_resolution rejected by validate_flow.
+        for bad_ir in (
+            {"classified":7,"explicit_other":None,"abstained":6},
+            {"classified":7,"explicit_other":1,"abstained":6},
+            {"classified":14,"explicit_other":None,"abstained":None},
+        ):
+            bf=copy.deepcopy(f3)
+            bf["intent_resolution"]=bad_ir
+            bf["snapshot_digest"]=snapshot_digest(bf)
+            with self.assertRaises(ValueError):
+                validate_flow(bf,sem3)
+
+        # 3. paired_privacy_audit validates optional public snapshot consistency.
+        pub_recs=[]
+        for i in range(6):
+            pub_recs.append(summarize_trajectory({"schema_version":"ATIF-v1.8","trajectory_id":f"c{i}","steps":[{"source":"user","step_id":1,"message":"Build a prototype"}]},"Claude"))
+            pub_recs.append(summarize_trajectory({"schema_version":"ATIF-v1.8","trajectory_id":f"a{i}","steps":[{"source":"user","step_id":1,"message":"Build a prototype"}]},"Antigravity"))
+            pub_recs.append(summarize_trajectory({"schema_version":"ATIF-v1.8","trajectory_id":f"h{i}","steps":[{"source":"user","step_id":1,"message":"Build a prototype"}]},"Claude History"))
+        pub_recs.append(summarize_trajectory({"schema_version":"ATIF-v1.8","trajectory_id":"pi1","steps":[{"source":"user","step_id":1,"message":"Build a prototype"}]},"Pi"))
+        pub2=agg_public(pub_recs,{"discovered":len(pub_recs),"processed":len(pub_recs)})
+        self.assertTrue(paired_privacy_audit(sem2,f2,public=pub2)["ok"])
+        bad_pub=copy.deepcopy(pub2)
+        bad_pub["sources"]=[
+            {"harness":"Claude","inputs":6,"sessions":6},
+            {"harness":"Claude History","inputs":6,"sessions":6},
+            {"harness":"Other","inputs":7,"sessions":7},
+        ]
+        pub_audit=paired_privacy_audit(sem2,f2,public=bad_pub)
+        self.assertFalse(pub_audit["ok"])
+        self.assertTrue(any(x["kind"]=="public_discloses_suppressed_semantic_source" for x in pub_audit["findings"]))
 
 if __name__=="__main__":unittest.main()

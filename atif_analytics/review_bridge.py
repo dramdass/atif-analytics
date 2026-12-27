@@ -60,8 +60,13 @@ def write_bundle(path,rows):
     path.mkdir(mode=0o700,parents=False,exist_ok=False)
     path.chmod(0o700); traces=path/"atif";traces.mkdir(mode=0o700)
     def save(p,data):
-        fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-        with os.fdopen(fd,"w") as f:json.dump(data,f,indent=2,ensure_ascii=False);f.write("\n")
+        fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)
+        try:
+            os.fchmod(fd,0o600)
+        except BaseException:
+            os.close(fd)
+            raise
+        with os.fdopen(fd,"w") as f:json.dump(data,f,indent=2,ensure_ascii=False,allow_nan=False);f.write("\n")
     for trace,item in rows:save(traces/(item["id"]+".json"),trace)
     save(path/"manifest.json",{"schema":"atif-classification/v1","classifier":CLASSIFIER,"classes":list(SEMANTIC_TOPICS),"samples":[item for _,item in rows]})
     return path

@@ -548,4 +548,28 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual((s3["coverage"]["failed"],s3["coverage"]["processed"]),(1,1))
             self.assertEqual(s3["topics"]["career"],1)
 
+    def test_refresh_and_publish_semantic_gated_on_paired_privacy_audit(self):
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d);state=d/"state";traces=d/"traces";traces.mkdir();cfg=d/"config.json"
+            for i in range(5):
+                run_file(traces/f"s{i}.json",f"s{i}","Build a prototype")
+            write(cfg,{"state_dir":str(state),"sources":[{"format":"atif","harness":"ATIF","globs":[str(traces/"*.json")]}],"semantic":{"python":"fixture"}})
+            # 1. refresh_semantic raises ValueError and does NOT write snapshots if paired_privacy_audit fails.
+            with patch("atif_analytics.semantic_runner.EmbedClient",Fake), \
+                 patch("atif_analytics.semantic_runner.paired_privacy_audit",return_value={"ok":False,"min_count":5,"findings":[{"kind":"mock"}]}):
+                with self.assertRaisesRegex(ValueError,"paired privacy audit failed"):
+                    refresh_semantic(cfg,10)
+            self.assertFalse((state/"semantic-snapshot.json").exists())
+            self.assertFalse((state/"flow-snapshot.json").exists())
+            # Normal refresh succeeds.
+            with patch("atif_analytics.semantic_runner.EmbedClient",Fake):
+                s=refresh_semantic(cfg,10)
+            f=read_ready_flow(state,s)
+            self.assertIsNotNone(f)
+            # 2. publish_semantic raises ValueError before touching gh if paired_privacy_audit fails.
+            with patch("atif_analytics.semantic_runner.paired_privacy_audit",return_value={"ok":False,"min_count":5,"findings":[{"kind":"mock"}]}), \
+                 patch("atif_analytics.semantic_runner.subprocess.check_output",side_effect=AssertionError("must not invoke gh")):
+                with self.assertRaisesRegex(ValueError,"paired privacy audit failed"):
+                    publish_semantic(s,"user/repo","user",f)
+
 if __name__=="__main__":unittest.main()

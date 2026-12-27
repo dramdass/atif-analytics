@@ -27,7 +27,51 @@ class TestCore(unittest.TestCase):
         s=aggregate([history,full,distinct],{"discovered":3,"processed":3})
         self.assertEqual(s["sessions"],2)
         self.assertEqual(s["inputs"],2)
-        self.assertEqual({r["harness"]:r["inputs"] for r in s["sources"]},{"Claude":1,"Claude History":1})
+        # Small corpus (<5 sessions per harness) pools into Other rather than disclosing 1-session harnesses.
+        self.assertEqual({r["harness"]:r["inputs"] for r in s["sources"]},{"Other":2})
+        # With >=5 sessions per harness, full transcript still takes precedence over history projection.
+        many=[summarize_trajectory(t(f"c{i}"),"Claude") for i in range(5)]
+        many.append(summarize_trajectory(t("c0","Try a benchmark"),"Claude History"))
+        many+=[summarize_trajectory(t(f"h{i}"),"Claude History") for i in range(5)]
+        s2=aggregate(many,{"discovered":len(many),"processed":len(many)})
+        self.assertEqual((s2["sessions"],s2["inputs"]),(10,10))
+        self.assertEqual({r["harness"]:r["inputs"] for r in s2["sources"]},{"Claude":5,"Claude History":5})
+
+    def test_public_snapshot_source_pooling_and_validation_floor(self):
+        import copy
+        # Pi (1 full) pools with Claude (5 full) instead of Antigravity (6 message_only),
+        # preserving capture-kind alignment and never exposing rare harnesses.
+        recs=[summarize_trajectory(t(f"c{i}"),"Claude") for i in range(5)]
+        recs+=[summarize_trajectory(t(f"x{i}"),"Codex") for i in range(7)]
+        recs+=[summarize_trajectory(t(f"a{i}"),"Antigravity") for i in range(6)]
+        recs.append(summarize_trajectory(t("pi0"),"Pi"))
+        s=aggregate(recs,{"discovered":len(recs),"processed":len(recs)})
+        src_map={r["harness"]:(r["inputs"],r["sessions"]) for r in s["sources"]}
+        self.assertNotIn("Pi",src_map)
+        self.assertEqual(src_map["Antigravity"],(6,6))
+        self.assertEqual(src_map["Codex"],(7,7))
+        self.assertEqual(src_map["Other"],(6,6))
+        validate_snapshot(s)
+        # validate_snapshot rejects unpooled rare harness alongside kept harnesses.
+        leaked=copy.deepcopy(s)
+        leaked["sources"]=[
+            {"harness":"Claude","inputs":5,"sessions":5},
+            {"harness":"Codex","inputs":7,"sessions":7},
+            {"harness":"Antigravity","inputs":6,"sessions":6},
+            {"harness":"Pi","inputs":1,"sessions":1},
+        ]
+        with self.assertRaises(ValueError):
+            validate_snapshot(leaked)
+        # validate_snapshot rejects sub-k Other alongside kept harnesses.
+        small_other=copy.deepcopy(s)
+        small_other["sources"]=[
+            {"harness":"Claude","inputs":6,"sessions":6},
+            {"harness":"Codex","inputs":6,"sessions":6},
+            {"harness":"Antigravity","inputs":6,"sessions":6},
+            {"harness":"Other","inputs":1,"sessions":1},
+        ]
+        with self.assertRaises(ValueError):
+            validate_snapshot(small_other)
 
     def test_schema_rejection(self):
         s=aggregate([summarize_trajectory(t("x"),"Claude")],{"discovered":1,"processed":1})
