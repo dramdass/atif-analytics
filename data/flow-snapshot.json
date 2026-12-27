@@ -1,12 +1,12 @@
 {
   "schema": "atif-analytics/flow-v1",
   "classifier": "bge-small-en-v1.5-qwen4b-context-v7",
-  "generated_at": "2026-12-26T23:04:46Z",
-  "inputs": 14887,
+  "generated_at": "2026-12-27T00:05:25Z",
+  "inputs": 14892,
   "sessions": 381,
   "coverage": {
-    "discovered": 342,
-    "processed": 340,
+    "discovered": 353,
+    "processed": 351,
     "failed": 0,
     "skipped": 2,
     "pending": 0
@@ -17,9 +17,9 @@
   "intent_resolution": {
     "classified": 8553,
     "explicit_other": 5,
-    "abstained": 6329
+    "abstained": 6334
   },
-  "semantic_digest": "49f980aa7c441c09b4a4485363c83942bcd304023a44345e947d3edca8f3030f",
+  "semantic_digest": "deac21d05e95568893c6261ba993121f499a818ebc11a699a1b8221ca8740401",
   "intervention": {
     "total": 6349,
     "observable": 1494,
@@ -434,5 +434,5 @@
       }
     ]
   },
-  "snapshot_digest": "00a65efd5ef8558968bc369a79845dacb0df4de623e59572c89fc8516c3e2671"
+  "snapshot_digest": "c6a465fed860a7326fd0527d6bbf1056004d9f13e24f69390b0c8d34eb66a260"
 }
