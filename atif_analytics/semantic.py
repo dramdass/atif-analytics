@@ -104,16 +104,24 @@ def _write_all(stream,data,timeout=120.0,*,deadline=None):
         if not n:raise BrokenPipeError("local worker stdin closed")
         view=view[n:]
 
-def _read_json_line(stream,buf,timeout,*,deadline=None):
+def _read_json_line(stream,buf,timeout,*,deadline=None,max_bytes:int=32*1024*1024):
+    if type(max_bytes) is not int or max_bytes<=0:
+        raise ValueError("max_bytes must be positive")
     if deadline is None:
         deadline=time.monotonic()+timeout
     fd=stream.fileno()
     while True:
         nl=buf.find(b"\n")
         if nl!=-1:
+            if nl>max_bytes:
+                buf.clear()
+                raise ValueError("local worker response exceeded byte limit")
             line=bytes(buf[:nl])
             del buf[:nl+1]
             return json.loads(line.decode("utf-8"),parse_constant=_reject_json_constant)
+        if len(buf)>max_bytes:
+            buf.clear()
+            raise ValueError("local worker response exceeded byte limit")
         remaining=deadline-time.monotonic()
         if remaining<=0:
             raise TimeoutError("local worker response timed out")
@@ -121,11 +129,14 @@ def _read_json_line(stream,buf,timeout,*,deadline=None):
         if not ready:
             raise TimeoutError("local worker response timed out")
         try:
-            chunk=os.read(fd,65536)
+            chunk=os.read(fd,min(65536,max_bytes-len(buf)+1))
         except BlockingIOError:
             continue
         if not chunk:
             if buf:
+                if len(buf)>max_bytes:
+                    buf.clear()
+                    raise ValueError("local worker response exceeded byte limit")
                 line=bytes(buf)
                 buf.clear()
                 return json.loads(line.decode("utf-8"),parse_constant=_reject_json_constant)
