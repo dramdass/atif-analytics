@@ -161,6 +161,26 @@ class TestSemantic(unittest.TestCase):
                         _read_json_line(r_stream,bytearray(),1.0)
             finally:
                 os.close(w_fd)
+            # 4b. Oversize worker response rejected by _read_json_line byte cap.
+            r_fd,w_fd=os.pipe()
+            try:
+                exact=b'{"ok":true}'
+                os.write(w_fd,exact+b'\n'+b'{"pad":"'+b'a'*64+b'"}\n')
+                with os.fdopen(r_fd,"rb",buffering=0) as r_stream:
+                    buf=bytearray()
+                    self.assertEqual(_read_json_line(r_stream,buf,1.0,max_bytes=len(exact)),{"ok":True})
+                    with self.assertRaisesRegex(ValueError,"local worker response exceeded byte limit"):
+                        _read_json_line(r_stream,buf,1.0,max_bytes=32)
+            finally:
+                os.close(w_fd)
+            r_fd,w_fd=os.pipe()
+            try:
+                os.write(w_fd,b'a'*100)
+                with os.fdopen(r_fd,"rb",buffering=0) as r_stream:
+                    with self.assertRaisesRegex(ValueError,"local worker response exceeded byte limit"):
+                        _read_json_line(r_stream,bytearray(),1.0,max_bytes=32)
+            finally:
+                os.close(w_fd)
         self.assertFalse([w for w in caught if issubclass(w.category,ResourceWarning)])
         # 5. Worker _claim_protocol_stdout isolates fd 1 from print() and raw os.write(1, ...).
         for mod in ("atif_analytics.semantic_worker","atif_analytics.residual_worker"):
