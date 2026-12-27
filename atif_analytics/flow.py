@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 import re
+from .core import harness_capture_kind, validate_snapshot
 
 SCHEMA = "atif-analytics/flow-v1"
 MIN_COUNT = 5
@@ -117,14 +118,15 @@ def _coarsen_interventions(counts,k,*,stratum_sessions=None,path_sessions=None,f
     return paths
 
 
-def _coarsen_trajectories(counts,k):
+def _coarsen_trajectories(counts,k,*,force_pool_captures=None):
+    forced=set(force_pool_captures or ())
     strata={}
     for (capture,*moves),n in sorted(counts.items()):
         strata.setdefault(capture,{})[tuple(moves)]=n
     released={};pool=0
     for capture,paths in sorted(strata.items()):
         total=sum(paths.values())
-        if total<k:
+        if capture in forced or total<k:
             pool+=total;continue
         large={m:n for m,n in paths.items() if n>=k}
         small=total-sum(large.values())
@@ -139,6 +141,47 @@ def _coarsen_trajectories(counts,k):
          for capture,paths in sorted(released.items()) for moves,n in sorted(paths.items())]
     if pool:out.append({"capture":SUPPRESSED,"moves":[SUPPRESSED],"count":pool})
     return out
+
+
+def _trajectory_source_violations(sources,traj_paths,k,*,prefix="flow_semantic"):
+    """Detect per-capture-kind subtraction leaks between source totals and flow trajectories."""
+    kept_by_cap={c:0 for c in CAPTURES}
+    other_sess=0
+    for r in sources:
+        if r["harness"]=="Other":
+            other_sess+=r["sessions"]
+        else:
+            kept_by_cap[harness_capture_kind(r["harness"])]+=r["sessions"]
+    flow_by_cap={c:0 for c in CAPTURES}
+    flow_sup=0
+    for p in traj_paths:
+        if p["capture"]==SUPPRESSED:
+            flow_sup+=p["count"]
+        else:
+            flow_by_cap[p["capture"]]+=p["count"]
+    violations=[]
+    leaked_from_other=0
+    leaked_into_flow_sup=0
+    for cap in CAPTURES:
+        fc=flow_by_cap[cap]
+        kc=kept_by_cap[cap]
+        if fc>0:
+            diff=fc-kc
+            if 0<abs(diff)<k:
+                violations.append({"kind":f"{prefix}_source_capture_residual","capture":cap,"residual":abs(diff),"threshold":k})
+            if diff>0:
+                leaked_from_other+=diff
+        elif kc>0:
+            leaked_into_flow_sup+=kc
+    if leaked_from_other>0:
+        other_rem=other_sess-leaked_from_other
+        if other_rem<0 or 0<other_rem<k:
+            violations.append({"kind":f"{prefix}_source_other_residual","residual":other_rem,"threshold":k})
+    if leaked_into_flow_sup>0:
+        sup_rem=flow_sup-leaked_into_flow_sup
+        if sup_rem<0 or 0<sup_rem<k:
+            violations.append({"kind":f"{prefix}_trajectory_pool_residual","residual":sup_rem,"threshold":k})
+    return violations
 
 
 def snapshot_digest(s):
@@ -228,11 +271,46 @@ def aggregate_flow(records,semantic,k=MIN_COUNT):
     if observable!=observed:raise ValueError("observable total differs")
     if quality["abstained"]+quality["explicit_other"]!=semantic["intents"]["other"]:raise ValueError("legacy other totals differ")
     force_pool=_semantic_suppressed_strata(semantic)
+    eo,ab=quality["explicit_other"],quality["abstained"]
+    if (0<eo<k) or (0<ab<k):
+        intent_res={"classified":quality["classified"],"explicit_other":None,"abstained":None}
+    else:
+        intent_res={"classified":quality["classified"],"explicit_other":eo,"abstained":ab}
+    force_caps=set()
+    traj_paths=_coarsen_trajectories(tc,k,force_pool_captures=force_caps)
+    if semantic.get("schema")=="atif-analytics/semantic-v3":
+        eff_k=max(k,semantic["privacy"]["min_sessions"])
+        kept_by_cap={c:0 for c in CAPTURES}
+        for r in semantic["sources"]:
+            if r["harness"]!="Other":
+                kept_by_cap[harness_capture_kind(r["harness"])]+=r["sessions"]
+        while True:
+            viols=_trajectory_source_violations(semantic["sources"],traj_paths,eff_k)
+            if not viols:break
+            flow_by_cap=Counter(p["capture"] for p in traj_paths if p["capture"]!=SUPPRESSED)
+            flow_counts=Counter()
+            for p in traj_paths:
+                if p["capture"]!=SUPPRESSED:flow_counts[p["capture"]]+=p["count"]
+            released_caps=sorted(flow_counts)
+            if not released_caps:break
+            added=False
+            for v in viols:
+                if v["kind"]=="flow_semantic_source_capture_residual" and v["capture"] not in force_caps:
+                    force_caps.add(v["capture"]);added=True
+            if not added and any(v["kind"]=="flow_semantic_source_other_residual" for v in viols):
+                cands=[c for c in released_caps if flow_counts[c]>kept_by_cap[c]]
+                if cands:
+                    victim=min(cands,key=lambda c:(flow_counts[c],c))
+                    force_caps.add(victim);added=True
+            if not added:
+                victim=min(released_caps,key=lambda c:(flow_counts[c],c))
+                force_caps.add(victim)
+            traj_paths=_coarsen_trajectories(tc,k,force_pool_captures=force_caps)
     out={"schema":SCHEMA,"classifier":semantic["classifier"],"generated_at":semantic["generated_at"],
         "inputs":inputs,"sessions":sessions,"coverage":dict(semantic["coverage"]),"privacy":{"min_count":k},
-        "intent_resolution":{key:quality[key] for key in QUALITY},"semantic_digest":semantic_digest(semantic),
+        "intent_resolution":intent_res,"semantic_digest":semantic_digest(semantic),
         "intervention":{"total":total,"observable":observable,"paths":_coarsen_interventions(ic,k,stratum_sessions=stratum_sessions,path_sessions=path_sessions,force_pool=force_pool)},
-        "trajectories":{"total":sessions,"max_inputs":MAX_INPUTS,"paths":_coarsen_trajectories(tc,k)}}
+        "trajectories":{"total":sessions,"max_inputs":MAX_INPUTS,"paths":traj_paths}}
     out["snapshot_digest"]=snapshot_digest(out)
     return validate_flow(out,semantic=semantic)
 
@@ -264,7 +342,16 @@ def validate_flow(s,semantic=None):
     req(count(s["inputs"]) and count(s["sessions"]) and s["sessions"]<=s["inputs"])
     req(table(s["coverage"],COVERAGE) and all(count(n) for n in s["coverage"].values()) and sum(s["coverage"][k] for k in COVERAGE[1:])==s["coverage"]["discovered"])
     req(table(s["privacy"],("min_count",)));k=s["privacy"]["min_count"];req(type(k) is int and k>=2)
-    q=s["intent_resolution"];req(table(q,QUALITY) and all(count(n) for n in q.values()) and sum(q.values())==s["inputs"])
+    q=s["intent_resolution"]
+    req(table(q,QUALITY) and count(q["classified"]))
+    if q["explicit_other"] is None or q["abstained"] is None:
+        req(q["explicit_other"] is None and q["abstained"] is None)
+        req(q["classified"]<s["inputs"])
+    else:
+        req(count(q["explicit_other"]) and count(q["abstained"]))
+        req(q["classified"]+q["explicit_other"]+q["abstained"]==s["inputs"])
+        req(q["explicit_other"]==0 or q["explicit_other"]>=k)
+        req(q["abstained"]==0 or q["abstained"]>=k)
     b=s["intervention"];req(table(b,("total","observable","paths")) and count(b["total"]) and count(b["observable"]) and b["observable"]<=b["total"]<=s["inputs"] and type(b["paths"]) is list)
     seen=set();strata={}
     for p in b["paths"]:
@@ -297,7 +384,10 @@ def validate_flow(s,semantic=None):
         req(s["semantic_digest"]==semantic_digest(semantic))
         req(b["total"]==sum(semantic["intents"][m] for m in INTERVENTION_INTENTS))
         req(b["observable"]==sum(semantic["followthrough"][m] for m in ("tool_activity","response_only","no_response")))
-        req(q["explicit_other"]+q["abstained"]==semantic["intents"]["other"])
+        if q["explicit_other"] is None:
+            req(s["inputs"]-q["classified"]==semantic["intents"]["other"])
+        else:
+            req(q["explicit_other"]+q["abstained"]==semantic["intents"]["other"])
         if semantic.get("schema")=="atif-analytics/semantic-v3":
             flow_strata=Counter()
             for p in b["paths"]:
@@ -313,20 +403,24 @@ def validate_flow(s,semantic=None):
                     req(row[col] is not None)
                     expected=row[col]
                 req(cnt==expected)
+            eff_k=max(k,semantic["privacy"]["min_sessions"])
+            req(not _trajectory_source_violations(semantic["sources"],t["paths"],eff_k))
     req(s["snapshot_digest"]==snapshot_digest(s))
     return s
 
 
-def paired_privacy_audit(semantic,flow,projects=None):
-    """Audit cross-artifact privacy coupling across semantic-v2/v3, flow-v1, and projects-v2.
+def paired_privacy_audit(semantic,flow,projects=None,public=None):
+    """Audit cross-artifact privacy coupling across semantic-v2/v3, flow-v1, projects-v2, and public v1.
 
     Validates paired digests and flags:
     - disclosed semantic.by_intent implied (intent, capture, action) strata with 0 < count < k,
     - flow/semantic stratum residuals (semantic implied minus flow released) with 0 < residual < k,
     - flow disclosing strata suppressed in semantic-v3, or cross-artifact pool subtraction
       residuals with 0 < residual < k,
+    - per-capture-kind flow.trajectories vs semantic.sources session subtraction residuals,
     - small intent_resolution sub-counts splitting semantic.intents.other,
-    - optional project companion unattributed or cross-snapshot residuals with 0 < residual < k_proj.
+    - optional project companion unattributed or cross-snapshot residuals with 0 < residual < k_proj,
+    - optional public-snapshot source pooling / cross-artifact alignment checks.
     """
     from .semantic import validate_semantic
     validate_semantic(semantic)
@@ -414,11 +508,33 @@ def paired_privacy_audit(semantic,flow,projects=None):
             findings.append({"kind":"flow_semantic_observable_pool_residual","residual":obs_rem,"threshold":k})
         if (known_unobs>0 or unobs_leaked_from_pool>0) and 0<unobs_rem<k:
             findings.append({"kind":"flow_semantic_unobservable_pool_residual","residual":unobs_rem,"threshold":k})
+    k_sess=max(flow["privacy"]["min_count"],semantic["privacy"]["min_sessions"]) if is_v3 else k
+    findings.extend(_trajectory_source_violations(semantic["sources"],flow["trajectories"]["paths"],k_sess))
     q=flow["intent_resolution"]
-    if q["explicit_other"]>0 and q["abstained"]>0:
+    if q["explicit_other"] is not None and q["abstained"] is not None:
         for field in ("explicit_other","abstained"):
             if 0<q[field]<k:
                 findings.append({"kind":"flow_intent_resolution_small_cell","field":field,"count":q[field],"threshold":k})
+    if public is not None:
+        validate_snapshot(public)
+        if (public["inputs"],public["sessions"])!=(semantic["inputs"],semantic["sessions"]):
+            raise ValueError("public and semantic snapshots do not match")
+        pub_map={r["harness"]:(r["inputs"],r["sessions"]) for r in public["sources"]}
+        sem_map={r["harness"]:(r["inputs"],r["sessions"]) for r in semantic["sources"]}
+        for r in public["sources"]:
+            whole_other=(len(public["sources"])==1 and r["harness"]=="Other" and r["inputs"]==public["inputs"] and r["sessions"]==public["sessions"])
+            if not whole_other and (r["inputs"]<k or r["sessions"]<k_sess):
+                findings.append({"kind":"public_source_small_cell","harness":r["harness"],"inputs":r["inputs"],"sessions":r["sessions"],"threshold":k_sess})
+        if is_v3:
+            for h,vals in pub_map.items():
+                if h!="Other" and h not in sem_map:
+                    findings.append({"kind":"public_discloses_suppressed_semantic_source","harness":h,"inputs":vals[0],"sessions":vals[1]})
+                elif h in sem_map and sem_map[h]!=vals:
+                    findings.append({"kind":"public_semantic_source_mismatch","harness":h,"public":vals,"semantic":sem_map[h]})
+            for h,vals in sem_map.items():
+                if h!="Other" and h not in pub_map:
+                    findings.append({"kind":"semantic_discloses_suppressed_public_source","harness":h,"inputs":vals[0],"sessions":vals[1]})
+        findings.extend(_trajectory_source_violations(public["sources"],flow["trajectories"]["paths"],k_sess,prefix="flow_public"))
     if projects is not None:
         from .project import validate_project_snapshot
         validate_project_snapshot(projects)

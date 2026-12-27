@@ -47,7 +47,7 @@ def claude_history(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES):
             if not isinstance(sid,str) or not sid or not isinstance(msg,str) or not msg.strip():continue
             step={"source":"user","message":msg}
             ms=row.get("timestamp")
-            if isinstance(ms,(int,float)):
+            if type(ms) in (int,float):
                 try:step["timestamp"]=datetime.fromtimestamp(ms/1000,timezone.utc).isoformat()
                 except (ValueError,OverflowError,OSError):pass
             sessions[sid].append(step)

@@ -6,7 +6,7 @@ the collector. Follow-through is an observed event, not proof of causal value.
 import json,os,select,subprocess,hashlib,re,time
 from collections import Counter
 from datetime import datetime,timezone
-from .core import HARNESSES,TOPICS,human_text,text_part,topic,CONTROL,HYPOTHESIS,CORRECT,EVIDENCE,DIRECTION,validate_trajectory_shape
+from .core import HARNESSES,SOURCE_HARNESSES,TOPICS,human_text,text_part,topic,CONTROL,HYPOTHESIS,CORRECT,EVIDENCE,DIRECTION,validate_trajectory_shape,pool_sources
 
 SCHEMA="atif-analytics/semantic-v3"
 LEGACY_SCHEMA="atif-analytics/semantic-v2"
@@ -42,7 +42,6 @@ INTERVENTIONS=("hypothesis","experimental_design","correction","architecture","i
 RESOLUTION=("direct","context","adjudicated","mixed","unresolved")
 FOLLOW=("tool_activity","response_only","no_response","history_only","message_only","verification_activity")
 ADDITIVE_FOLLOW=FOLLOW[:-1]
-SOURCE_HARNESSES=(*HARNESSES,"Other")
 FORMAL_KEYS=("inputs","sessions","history_only","model_check_activity")
 FORMAL=re.compile(r"\b(?:TLA\+(?=\W|$)|TLC(?: model checker)?|PlusCal|Apalache|formal (?:verification|methods|specification|proof|model)|model.check(?:ing|er)|temporal logic|safety propert(?:y|ies)|liveness propert(?:y|ies)|SMT solver|Z3 solver|Dafny|Coq|Lean theorem|bounded model checking|proof obligation|counterexample trace|state.space exploration)(?=\W|$)",re.I)
 FORMAL_TOOL=re.compile(r"\b(?:tlc2\.TLC|tla2tools|apalache|model.check(?:ing|er)|z3|dafny|coqc|lean --run)\b",re.I)
@@ -591,6 +590,9 @@ def _joint_suppress_by_intent(rows,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS
         return added
 
     # 2. Iterative 2D + cross-artifact flow fixed point
+    obs_cols={"tool_activity","response_only","no_response"}
+    row_total={intent:sum(raw[(intent,c)] for c in ADDITIVE_FOLLOW) for intent in INTERVENTIONS}
+    col_total={col:sum(raw[(i,col)] for i in INTERVENTIONS) for col in FOLLOW}
     changed=True
     while changed:
         changed=_sync_coupling()
@@ -601,10 +603,25 @@ def _joint_suppress_by_intent(rows,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS
             res_cnt=sum(raw[(intent,c)] for c in sup_cols)
             res_ss=set().union(*(sess[(intent,c)] for c in sup_cols))
             avail=[c for c in ADDITIVE_FOLLOW if (intent,c) not in sem_sup and raw[(intent,c)]>0]
-            if avail and (_is_small(res_cnt,res_ss) or (res_cnt>0 and len(sup_cols)<2)):
+            if avail and (res_cnt==0 or _is_small(res_cnt,res_ss) or len(sup_cols)<2):
                 victim=min(avail,key=lambda c:(raw[(intent,c)],len(sess[(intent,c)]),c))
                 sem_sup.add((intent,victim))
                 changed=True
+            elif res_cnt>0 and len(sup_cols)<2:
+                zero_avail=[c for c in ADDITIVE_FOLLOW if (intent,c) not in sem_sup and col_total[c]>0]
+                if zero_avail:
+                    sup_is_obs=any(c in obs_cols for c in sup_cols)
+                    victim=min(
+                        zero_avail,
+                        key=lambda c:(
+                            not any((i,c) in sem_sup for i in INTERVENTIONS),
+                            (c in obs_cols)!=sup_is_obs,
+                            col_total[c],
+                            c,
+                        ),
+                    )
+                    sem_sup.add((intent,victim))
+                    changed=True
         if _sync_coupling():changed=True
 
         # 2b. Column complementary suppression across all 6 columns
@@ -614,20 +631,55 @@ def _joint_suppress_by_intent(rows,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS
             res_cnt=sum(raw[(i,col)] for i in sup_rows)
             res_ss=set().union(*(sess[(i,col)] for i in sup_rows))
             avail=[i for i in INTERVENTIONS if (i,col) not in sem_sup and raw[(i,col)]>0]
-            if avail and (_is_small(res_cnt,res_ss) or (res_cnt>0 and len(sup_rows)<2)):
+            if avail and (res_cnt==0 or _is_small(res_cnt,res_ss) or len(sup_rows)<2):
                 victim=min(avail,key=lambda i:(raw[(i,col)],len(sess[(i,col)]),i))
                 sem_sup.add((victim,col))
                 changed=True
+            elif res_cnt>0 and len(sup_rows)<2:
+                zero_avail=[i for i in INTERVENTIONS if (i,col) not in sem_sup and row_total[i]>0]
+                if zero_avail:
+                    col_is_obs=(col in obs_cols or col=="verification_activity")
+                    victim=min(
+                        zero_avail,
+                        key=lambda i:(
+                            not any((i,c) in sem_sup for c in ADDITIVE_FOLLOW),
+                            (sum(raw[(i,c)] for c in obs_cols)>0)!=col_is_obs,
+                            raw[(i,"tool_activity")]==0 if col=="verification_activity" else False,
+                            row_total[i],
+                            i,
+                        ),
+                    )
+                    sem_sup.add((victim,col))
+                    if col=="verification_activity" and raw[(victim,"tool_activity")]==0:
+                        sem_sup.add((victim,"tool_activity"))
+                    changed=True
         # Virtual column other_tool = tool_activity - verification_activity
         sup_rows_ot=[i for i in INTERVENTIONS if (i,"verification_activity") in sem_sup]
         if sup_rows_ot:
             res_cnt=sum(st_count[(i,"full","tool_activity")] for i in sup_rows_ot)
             res_ss=set().union(*(st_sess[(i,"full","tool_activity")] for i in sup_rows_ot))
             avail=[i for i in INTERVENTIONS if (i,"verification_activity") not in sem_sup and st_count[(i,"full","tool_activity")]>0]
-            if avail and (_is_small(res_cnt,res_ss) or (res_cnt>0 and len(sup_rows_ot)<2)):
+            if avail and (res_cnt==0 or _is_small(res_cnt,res_ss) or len(sup_rows_ot)<2):
                 victim=min(avail,key=lambda i:(st_count[(i,"full","tool_activity")],len(st_sess[(i,"full","tool_activity")]),i))
                 sem_sup.add((victim,"verification_activity"))
                 changed=True
+            elif res_cnt>0 and len(sup_rows_ot)<2:
+                zero_avail=[i for i in INTERVENTIONS if (i,"verification_activity") not in sem_sup and row_total[i]>0]
+                if zero_avail:
+                    victim=min(
+                        zero_avail,
+                        key=lambda i:(
+                            not any((i,c) in sem_sup for c in ADDITIVE_FOLLOW),
+                            sum(raw[(i,c)] for c in obs_cols)==0,
+                            raw[(i,"tool_activity")]==0,
+                            row_total[i],
+                            i,
+                        ),
+                    )
+                    sem_sup.add((victim,"verification_activity"))
+                    if raw[(victim,"tool_activity")]==0:
+                        sem_sup.add((victim,"tool_activity"))
+                    changed=True
         if _sync_coupling():changed=True
 
         # 2c. Flow-v1 observable / unobservable / total pool complementary suppression
@@ -721,26 +773,7 @@ def _suppress_formal(rows,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
     return {"inputs":f_inputs,"sessions":f_sessions,"history_only":hist_val,"model_check_activity":mc_val}
 
 
-def _pool_sources(counts,sess,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
-    kept=[]
-    other_inputs=0
-    other_sessions=0
-    for h in HARNESSES:
-        if h not in counts:continue
-        ci,cs=counts[h],sess[h]
-        if ci<min_count or cs<min_sessions:
-            other_inputs+=ci;other_sessions+=cs
-        else:
-            kept.append({"harness":h,"inputs":ci,"sessions":cs})
-    while other_inputs>0 and (other_inputs<min_count or other_sessions<min_sessions) and kept:
-        victim=min(kept,key=lambda r:(r["sessions"],r["inputs"],r["harness"]))
-        kept.remove(victim)
-        other_inputs+=victim["inputs"]
-        other_sessions+=victim["sessions"]
-    sources=list(kept)
-    if other_inputs>0:
-        sources.append({"harness":"Other","inputs":other_inputs,"sessions":other_sessions})
-    return sources
+_pool_sources=pool_sources
 
 
 def aggregate_semantic(records,coverage,*,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
@@ -820,6 +853,8 @@ def validate_semantic(s):
         if f_disclosed>0:
             req(f_res==0 or f_res>=min_c)
         # by_intent 2D validation
+        active_cols=sum(1 for q in ADDITIVE_FOLLOW if s["followthrough"][q]>0)
+        active_rows=sum(1 for k in INTERVENTIONS if s["intents"][k]>0)
         for k in INTERVENTIONS:
             t=s["by_intent"][k]
             req(type(t) is dict and set(t)==set(FOLLOW))
@@ -842,7 +877,7 @@ def validate_semantic(s):
                 req(row_res==0)
             else:
                 req(row_res==0 or row_res>=min_c or (disclosed==0 and s["intents"][k]<min_c))
-                req(disclosed==0 or row_res==0 or null_add>=2)
+                req(row_res==0 or active_cols<2 or null_add>=2)
         for q in FOLLOW:
             null_col=sum(1 for k in INTERVENTIONS if s["by_intent"][k][q] is None)
             disclosed=sum(s["by_intent"][k][q] for k in INTERVENTIONS if s["by_intent"][k][q] is not None)
@@ -854,7 +889,7 @@ def validate_semantic(s):
                 req(col_res==0)
             else:
                 req(col_res==0 or col_res>=min_c or (disclosed==0 and s["followthrough"][q]<min_c))
-                req(disclosed==0 or col_res==0 or null_col>=2)
+                req(col_res==0 or active_rows<2 or null_col>=2)
         # Virtual column other_tool = tool_activity - verification_activity
         total_ot=s["followthrough"]["tool_activity"]-s["followthrough"]["verification_activity"]
         null_ot=sum(1 for k in INTERVENTIONS if s["by_intent"][k]["tool_activity"] is None or s["by_intent"][k]["verification_activity"] is None)
@@ -869,7 +904,7 @@ def validate_semantic(s):
             req(ot_res==0)
         else:
             req(ot_res==0 or ot_res>=min_c or (disclosed_ot==0 and total_ot<min_c))
-            req(disclosed_ot==0 or ot_res==0 or null_ot>=2)
+            req(ot_res==0 or active_rows<2 or null_ot>=2)
         # Sources validation
         req(isinstance(s["sources"],list))
         for r in s["sources"]:

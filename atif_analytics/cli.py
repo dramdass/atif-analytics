@@ -232,7 +232,8 @@ def refresh(config_path,limit,*,now_ns=None,_locked=False):
         status={k:sum(e["status"]==k for e in active.values()) for k in ("processed","failed","skipped")}
         status.update(discovered=discovered,pending=discovered-len(active))
         records=[r for e in active.values() for r in e["records"]]
-        snapshot=aggregate(records,status)
+        flow_k=cfg.get("semantic",{}).get("flow_min_count",5)
+        snapshot=aggregate(records,status,min_count=flow_k,min_sessions=flow_k)
         atomic(cache_path,{"version":2,"entries":active})
         previous=state/"public-snapshot.json"
         if not status["pending"] and not status["failed"] and snapshot["inputs"]>0 and (

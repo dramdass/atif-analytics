@@ -24,12 +24,14 @@ class TestAdapters(unittest.TestCase):
             p=Path(d)/"history.jsonl"
             p.write_text("\n".join(json.dumps(x) for x in [
                 {"sessionId":"a","display":"Verify benchmark","timestamp":1798070400000,"pastedContents":{"private":"never read"}},
-                {"sessionId":"a","display":"Try a baseline","timestamp":1798070401000},
+                {"sessionId":"a","display":"Try a baseline","timestamp":True},
                 {"sessionId":"b","display":"Run inference","timestamp":1798070402000},
                 {"display":"missing identity"}]))
             runs=list(trajectories(p,"claude-history"))
             self.assertEqual(len(runs),2)
             self.assertEqual(summarize_trajectory(runs[0],"Claude History")["inputs"],2)
+            # Boolean timestamp must be rejected (not coerced to 1970-01-01T00:00:00.001Z).
+            self.assertNotIn("timestamp",runs[0]["steps"][1])
             self.assertNotIn("never read",json.dumps(runs))
 
     def test_direct_atif(self):

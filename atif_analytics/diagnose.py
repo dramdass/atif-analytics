@@ -140,4 +140,9 @@ def diagnose(paths,queue_limit=10,fmt="atif",*,max_file_bytes=DEFAULT_MAX_FILE_B
 def write_private_queue(path,data):
     """Create a new mode-0600 file, never replace existing files or symlinks."""
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)
-    with os.fdopen(fd,"w") as f:json.dump(data,f,indent=2);f.write("\n")
+    try:
+        os.fchmod(fd,0o600)
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd,"w") as f:json.dump(data,f,indent=2,allow_nan=False);f.write("\n")

@@ -106,3 +106,9 @@ class TestDiagnose(unittest.TestCase):
             with patch("atif_evals.convert.iter_trajectories",mutating_iter):
                 with self.assertRaises(ValueError):
                     diagnose([chat],fmt="openai-chat")
+
+    def test_write_private_queue_rejects_nan(self):
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)/"nan-queue.json"
+            with self.assertRaises(ValueError):
+                write_private_queue(out,{"bad":float("nan")})

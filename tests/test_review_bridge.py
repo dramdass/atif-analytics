@@ -32,6 +32,10 @@ class ReviewBridgeTests(unittest.TestCase):
             self.assertEqual((path/"manifest.json").stat().st_mode & 0o077,0)
             self.assertEqual((path/"atif"/(item["id"]+".json")).stat().st_mode & 0o077,0)
             self.assertEqual(json.loads((path/"manifest.json").read_text())["schema"],"atif-classification/v1")
+            # Rejects nonfinite float (NaN) with allow_nan=False.
+            bad_item={**item,"nan":float("nan")}
+            with self.assertRaises(ValueError):
+                write_bundle(Path(d)/"bad-nan",[(trace,bad_item)])
 
 if __name__=="__main__":unittest.main()
 
