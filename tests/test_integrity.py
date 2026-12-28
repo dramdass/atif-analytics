@@ -353,7 +353,7 @@ class IntegrityTests(unittest.TestCase):
                     cli_calls.append((method,path,body))
                     if path=="user":return SimpleNamespace(returncode=0,stdout=json.dumps({"login":"user"}),stderr="")
                     if path=="repos/user/repo":return SimpleNamespace(returncode=0,stdout=json.dumps({"owner":{"login":"user"},"default_branch":"main"}),stderr="")
-                    if method=="GET" and path==f"repos/user/repo/contents/data/public-snapshot.json?ref={enc}":
+                    if method=="GET" and path in (f"repos/user/repo/contents/data/{n}-snapshot.json?ref={enc}" for n in ("public","semantic")):
                         return SimpleNamespace(returncode=1,stdout="",stderr="HTTP 404")
                     if method=="PUT" and path=="repos/user/repo/contents/data/public-snapshot.json":
                         return SimpleNamespace(returncode=0,stdout=json.dumps({"commit":{"sha":"c1"}}),stderr="")

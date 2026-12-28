@@ -6,7 +6,7 @@ from .adapters import converter_identity,trajectories
 from .core import validate_snapshot
 from .flow import SCHEMA as FLOW_SCHEMA, aggregate_flow, paired_privacy_audit, validate_flow
 from .safe_io import DEFAULT_MAX_FILE_BYTES,ensure_private_dir,open_lock_file,read_regular_json
-from .semantic import CLASSIFIER,EmbedClient,ResidualClient,analyze_run,aggregate_semantic,validate_semantic,dedup_semantic,compile_private_aliases
+from .semantic import SCHEMA as SEMANTIC_SCHEMA,CLASSIFIER,EmbedClient,ResidualClient,analyze_run,aggregate_semantic,validate_semantic,dedup_semantic,compile_private_aliases
 
 CACHE_CONTRACT="flow-cache-v2"
 MAX_WORKER_RESPAWNS=3
@@ -179,9 +179,11 @@ def publish_semantic(snapshot,repo,user,flow=None,project=None,public=None,branc
     the ref without force. A conflict leaves the published set unchanged.
     """
     validate_semantic(snapshot)
+    if snapshot["schema"]!=SEMANTIC_SCHEMA:raise ValueError("legacy semantic snapshots are readable but not publishable")
     if not complete(snapshot):return "incomplete semantic scan; public snapshot retained"
     if flow is None:return "matching flow snapshot unavailable; public snapshot retained"
     validate_flow(flow,snapshot)
+    if flow["privacy"]["min_count"]<snapshot["privacy"]["min_count"]:raise ValueError("flow threshold is below the semantic threshold")
     if project is not None:
         from .project import validate_project_snapshot
         validate_project_snapshot(project,snapshot)
@@ -220,12 +222,16 @@ def publish_semantic(snapshot,repo,user,flow=None,project=None,public=None,branc
     # Existing named-project companions must never silently become stale.
     if project is None and api(f"repos/{repo}/contents/data/project-snapshot.json?ref={head}",missing=True):
         return "matching project aggregate required; previous public snapshots retained"
+    if public is None and api(f"repos/{repo}/contents/data/public-snapshot.json?ref={head}",missing=True):
+        return "matching lexical aggregate required; publish with refresh --publish"
     prev={}
     for name in folders:
         old=api(f"repos/{repo}/contents/{name}?ref={head}",missing=True)
         if old:prev[name]=json.loads(base64.b64decode(old["content"]))
     old_sem=prev.get("data/semantic-snapshot.json",{})
     if old_sem.get("inputs",0)>snapshot["inputs"]:return "smaller corpus; public snapshot retained"
+    if any((old_sem.get("privacy") or {}).get(k,0)>snapshot["privacy"][k] for k in ("min_count","min_sessions")):
+        return "lower privacy threshold requires explicit review; public snapshot retained"
     if public is not None and "data/public-snapshot.json" in prev:
         old_pub=prev["data/public-snapshot.json"]
         if old_pub.get("schema")==public["schema"] and public["inputs"]<old_pub.get("inputs",0):

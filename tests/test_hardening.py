@@ -1,5 +1,5 @@
 """Regression tests for the 2026-12-28 hardening branch. Synthetic fixtures only."""
-import json,os,tempfile,unittest
+import base64,json,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -80,6 +80,68 @@ class Census(unittest.TestCase):
                 first=(refresh(cfg,10)["inputs"],refresh_semantic(cfg,10)["inputs"])
                 for name in ("cache.json","semantic-cache.json","semantic-work-cache.json"):(d/"state"/name).write_text("")
                 self.assertEqual((refresh(cfg,10)["inputs"],refresh_semantic(cfg,10)["inputs"]),first)
+
+
+def remote(files):
+    """Fake gh api over a dict of published files; returns (run, writes)."""
+    from types import SimpleNamespace
+    writes=[]
+    def run(cmd,**kw):
+        path=cmd[2];method=cmd[cmd.index("--method")+1] if "--method" in cmd else "GET"
+        if method!="GET":writes.append((method,path))
+        def ok(v):return SimpleNamespace(returncode=0,stdout=json.dumps(v),stderr="")
+        if path=="user":return ok({"login":"user"})
+        if path=="repos/user/repo":return ok({"owner":{"login":"user"},"default_branch":"main"})
+        if path.startswith("repos/user/repo/contents/") and method=="GET":
+            name=path.removeprefix("repos/user/repo/contents/").split("?")[0]
+            if name not in files:return SimpleNamespace(returncode=1,stdout="",stderr="HTTP 404")
+            return ok({"sha":"old","content":base64.b64encode(json.dumps(files[name]).encode()).decode()})
+        return ok({"sha":"new","object":{"sha":"new"},"tree":{"sha":"tree"},"commit":{"sha":"new"}})
+    return run,writes
+
+
+class PublishingGates(unittest.TestCase):
+    def setUp(self):
+        from atif_analytics.core import aggregate,summarize_trajectory
+        from atif_analytics.flow import aggregate_flow
+        from atif_analytics.semantic import aggregate_semantic,analyze_run
+        runs=[trace(f"s{i}",["Build a prototype"]) for i in range(6)];cov={"discovered":6,"processed":6}
+        self.public=aggregate([summarize_trajectory(r,"ATIF") for r in runs],cov)
+        self.rows=[analyze_run(r,"ATIF",Embed()) for r in runs]
+        self.semantic=aggregate_semantic(self.rows,cov);self.flow=aggregate_flow(self.rows,self.semantic)
+        self.cov=cov
+
+    def paired(self,files,semantic=None,flow=None,public=None):
+        from atif_analytics.semantic_runner import publish_semantic
+        run,writes=remote(files)
+        with patch("atif_analytics.semantic_runner.subprocess.check_output",return_value="tok"),patch("atif_analytics.semantic_runner.subprocess.run",run):
+            return publish_semantic(semantic or self.semantic,"user/repo","user",flow or self.flow,public=public),writes
+
+    def test_lexical_file_cannot_move_without_its_companions(self):
+        from atif_analytics.cli import publish
+        run,writes=remote({"data/semantic-snapshot.json":self.semantic})
+        with patch("atif_analytics.cli.subprocess.check_output",return_value="tok"),patch("atif_analytics.cli.subprocess.run",run):
+            self.assertIn("paired snapshots present",publish(self.public,"user/repo","user"))
+        self.assertEqual(writes,[])
+
+    def test_companions_cannot_move_without_the_lexical_file(self):
+        message,writes=self.paired({"data/public-snapshot.json":self.public})
+        self.assertIn("matching lexical aggregate required",message);self.assertEqual(writes,[])
+        message,_=self.paired({"data/public-snapshot.json":self.public},public=self.public)
+        self.assertEqual(message,"published paired semantic and flow aggregates")
+
+    def test_legacy_schema_and_lower_thresholds_are_not_publishable(self):
+        from atif_analytics.flow import aggregate_flow
+        from atif_analytics.semantic import aggregate_semantic
+        with self.assertRaisesRegex(ValueError,"flow threshold"):
+            self.paired({},flow=aggregate_flow(self.rows,self.semantic,k=2))
+        legacy={k:v for k,v in self.semantic.items() if k!="privacy"};legacy["schema"]="atif-analytics/semantic-v2"
+        legacy["by_intent"]={i:{k:v or 0 for k,v in row.items()} for i,row in legacy["by_intent"].items()}
+        legacy["formal"]={k:v or 0 for k,v in legacy["formal"].items()}
+        with self.assertRaisesRegex(ValueError,"not publishable"):self.paired({},semantic=legacy)
+        strict=aggregate_semantic(self.rows,self.cov,min_count=6,min_sessions=6)
+        message,writes=self.paired({"data/semantic-snapshot.json":strict})
+        self.assertIn("lower privacy threshold",message);self.assertEqual(writes,[])
 
 
 if __name__=="__main__":unittest.main()

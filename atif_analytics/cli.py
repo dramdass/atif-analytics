@@ -283,6 +283,10 @@ def publish(snapshot,repo,user,branch=None):
     target_branch=branch if branch is not None else remote.get("default_branch")
     encoded_branch=encode_github_branch(target_branch)
     path=f"repos/{repo}/contents/data/public-snapshot.json"
+    # A paired branch moves only through publish_semantic, which audits all files
+    # together. Updating this file alone would leave its companions stale.
+    if api(f"repos/{repo}/contents/data/semantic-snapshot.json?ref={encoded_branch}",missing=True) is not None:
+        return "paired snapshots present; publish them together with refresh --publish"
     old=api(f"{path}?ref={encoded_branch}",missing=True)
     if old is not None:
         prev=json.loads(base64.b64decode(old["content"]))
