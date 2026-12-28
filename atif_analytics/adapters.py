@@ -9,7 +9,7 @@ from pathlib import Path
 
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
-from .safe_io import DEFAULT_MAX_FILE_BYTES, open_regular_fd, read_regular_json, read_regular_text
+from .safe_io import DEFAULT_MAX_FILE_BYTES, open_regular_fd, read_regular_json, read_regular_text, split_lines
 
 FORMATS=("atif","claude-history","claude-session","claude-stream","codex-session","pi-session","gemini-session","antigravity-transcript","otel","openai-chat","inspect-log","harbor-job")
 
@@ -21,7 +21,7 @@ def antigravity(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES):
     """
     path = Path(path)
     steps=[]
-    for line in read_regular_text(path, max_bytes=max_bytes).splitlines():
+    for line in split_lines(read_regular_text(path, max_bytes=max_bytes)):
         if not line.strip():continue
         e=json.loads(line)
         if not isinstance(e,dict):continue
@@ -39,7 +39,7 @@ def antigravity(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES):
 def claude_history(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES):
     """Project local interactive history into user-only trajectories; never expand paste bodies."""
     sessions=defaultdict(list)
-    for line in read_regular_text(path, max_bytes=max_bytes).splitlines():
+    for line in split_lines(read_regular_text(path, max_bytes=max_bytes)):
         try:
             row=json.loads(line)
             sid=row.get("sessionId")

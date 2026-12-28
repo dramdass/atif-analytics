@@ -71,6 +71,18 @@ def read_regular_json(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES, follow_symlinks
     )
 
 
+def split_lines(text):
+    """Split newline-delimited records on LF or CRLF only.
+
+    JSON strings may contain raw U+2028, U+2029 or U+0085. str.splitlines()
+    also breaks on those, which corrupts otherwise valid JSON Lines records.
+    """
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
 def read_regular_lines_prefix(path, max_lines, *, max_bytes=DEFAULT_MAX_FILE_BYTES, encoding="utf-8", check_file_size=True):
     """Read up to max_lines lines from a regular file, bounded by max_bytes."""
     fd, st = open_regular_fd(path, max_bytes=max_bytes, follow_symlinks=False, check_file_size=check_file_size)
@@ -93,7 +105,7 @@ def read_regular_lines_prefix(path, max_lines, *, max_bytes=DEFAULT_MAX_FILE_BYT
         if newlines >= max_lines:
             raw_lines = bytes(buf).split(b"\n", max_lines)[:max_lines]
             return [line.rstrip(b"\r").decode(encoding) for line in raw_lines], st
-        return bytes(buf).decode(encoding).splitlines()[:max_lines], st
+        return split_lines(bytes(buf).decode(encoding))[:max_lines], st
     finally:
         os.close(fd)
 

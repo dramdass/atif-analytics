@@ -14,6 +14,7 @@ from .safe_io import (
     read_regular_json,
     read_regular_lines_prefix,
     read_regular_text,
+    split_lines,
     static_glob_prefix,
 )
 
@@ -96,11 +97,11 @@ def expand_sources(config, *, now_ns=None, include_unsettled=None, settled_fallb
         if source.get("claude_history_index"):
             ids=set()
             hist_text=read_regular_text(Path(source["claude_history_index"]).expanduser(),max_bytes=max_bytes)
-            for line in hist_text.splitlines():
+            for line in split_lines(hist_text):
                 try:
                     sid=json.loads(line).get("sessionId")
                     if isinstance(sid,str):ids.add(sid)
-                except (ValueError,AttributeError):pass
+                except (ValueError,AttributeError,RecursionError):pass
         for pattern in source["globs"]:
             base=static_glob_prefix(pattern)
             for name in glob.glob(os.path.expanduser(pattern),recursive=True):

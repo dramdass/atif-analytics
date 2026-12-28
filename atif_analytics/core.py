@@ -114,7 +114,7 @@ def steering(text):
 def timestamp(value):
     if isinstance(value,str):
         try:return datetime.fromisoformat(value.replace("Z","+00:00")).astimezone(timezone.utc).date().isoformat()
-        except ValueError:return None
+        except (ValueError,OverflowError):return None
     return None
 
 def validate_trajectory_shape(obj):

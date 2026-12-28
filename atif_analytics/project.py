@@ -23,6 +23,7 @@ from .safe_io import (
     read_regular_bytes_with_stat,
     read_regular_json,
     read_regular_lines_prefix,
+    split_lines,
 )
 
 LEGACY_SCHEMA = "atif-analytics/projects-v1"
@@ -237,7 +238,7 @@ def _source_workspace_contexts(key,e,rules,max_bytes=DEFAULT_MAX_FILE_BYTES):
     if fmt=="claude-history":
         raw,st=read_regular_bytes_with_stat(path,max_bytes=max_bytes)
         if [st.st_mtime_ns,st.st_size,st.st_ctime_ns,st.st_ino]!=e["fingerprint"]:raise ValueError("project source changed")
-        for line in raw.decode("utf-8").splitlines():
+        for line in split_lines(raw.decode("utf-8")):
             try:r=json.loads(line);sid=r.get("sessionId");cwd=r.get("project")
             except (ValueError,AttributeError):continue
             if isinstance(sid,str) and isinstance(cwd,str):
