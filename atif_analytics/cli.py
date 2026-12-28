@@ -5,7 +5,7 @@ from pathlib import Path
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 from .core import HARNESSES, aggregate, summarize_trajectory, validate_snapshot
-from .adapters import FORMATS, trajectories
+from .adapters import FORMATS, converter_identity, trajectories
 from .safe_io import (
     DEFAULT_MAX_FILE_BYTES,
     ensure_private_dir,
@@ -79,7 +79,7 @@ def atomic(path,data):
     path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
     fd,tmp=tempfile.mkstemp(dir=path.parent)
     try:
-        with os.fdopen(fd,"w") as f:json.dump(data,f,indent=2,ensure_ascii=False,allow_nan=False);f.write("\n")
+        with os.fdopen(fd,"w") as f:json.dump(data,f,indent=2,ensure_ascii=False,allow_nan=False);f.write("\n");f.flush();os.fsync(f.fileno())
         os.replace(tmp,path)
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
@@ -177,6 +177,25 @@ def file_fingerprint(p):
     return [latest_mtime,size,hashlib.sha256(json.dumps(rows,separators=(",",":")).encode()).hexdigest()]
 
 
+def lexical_cache_identity():
+    """Digest of everything that determines a cached lexical record except the source.
+
+    Without it, records counted under older rules or converters stay cached
+    until their source changes, and one snapshot mixes several rule versions.
+    """
+    root=Path(__file__).parent
+    parts=[*converter_identity(),*(hashlib.sha256((root/name).read_bytes()).hexdigest() for name in ("core.py","adapters.py"))]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def read_cache(path):
+    """Read a disposable private cache; a truncated or invalid file means a rescan."""
+    if not path.exists():return {}
+    try:data=read_regular_json(path)
+    except ValueError:return {}
+    return data if isinstance(data,dict) else {}
+
+
 def refresh(config_path,limit,*,now_ns=None,_locked=False):
     cfg=read_regular_json(Path(config_path).expanduser(),follow_symlinks=True)
     state=ensure_private_dir(Path(cfg["state_dir"]).expanduser())
@@ -185,8 +204,8 @@ def refresh(config_path,limit,*,now_ns=None,_locked=False):
     with lock_ctx as lock:
         if lock is not None:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        cache_path=state/"cache.json"; old=read_regular_json(cache_path) if cache_path.exists() else {}
-        if old.get("version")!=2:old={"version":2,"entries":{}}
+        cache_path=state/"cache.json"; old=read_cache(cache_path);identity=lexical_cache_identity()
+        if old.get("version")!=3 or old.get("identity")!=identity:old={"entries":{}}
         cache=old["entries"]
         valid_cache={k:v for k,v in cache.items() if isinstance(v,dict) and v.get("status")!="failed"}
         unsettled_retained=set()
@@ -235,7 +254,7 @@ def refresh(config_path,limit,*,now_ns=None,_locked=False):
         records=[r for e in active.values() for r in e["records"]]
         flow_k=cfg.get("semantic",{}).get("flow_min_count",5)
         snapshot=aggregate(records,status,min_count=flow_k,min_sessions=flow_k)
-        atomic(cache_path,{"version":2,"entries":active})
+        atomic(cache_path,{"version":3,"identity":identity,"entries":active})
         previous=state/"public-snapshot.json"
         if not status["pending"] and not status["failed"] and snapshot["inputs"]>0 and (
             not previous.exists() or snapshot["inputs"]>=read_regular_json(previous).get("inputs",0)):

@@ -1,8 +1,8 @@
 """Incremental local semantic scan and atomic paired aggregate publication."""
-import base64,contextlib,fcntl,hashlib,importlib.metadata,importlib.util,json,os,re,subprocess,time
+import base64,contextlib,fcntl,hashlib,json,os,re,subprocess,time
 from pathlib import Path
-from .cli import GH_TIMEOUT,atomic,encode_github_branch,expand_sources,file_fingerprint,snapshots_substantively_equal,validate_github_target
-from .adapters import trajectories
+from .cli import GH_TIMEOUT,atomic,encode_github_branch,expand_sources,file_fingerprint,read_cache,snapshots_substantively_equal,validate_github_target
+from .adapters import converter_identity,trajectories
 from .core import validate_snapshot
 from .flow import SCHEMA as FLOW_SCHEMA, aggregate_flow, paired_privacy_audit, validate_flow
 from .safe_io import DEFAULT_MAX_FILE_BYTES,ensure_private_dir,open_lock_file,read_regular_json
@@ -22,18 +22,11 @@ def _worker_dead(client):
 
 def cache_identity(options):
     """Private cache fingerprint: config + model/algorithm + shared converter."""
-    converter=hashlib.sha256()
-    spec=importlib.util.find_spec("atif_evals")
-    if spec and spec.submodule_search_locations:
-        root=Path(next(iter(spec.submodule_search_locations)))
-        for f in sorted([root/"interaction.py",*(root/"convert").rglob("*.py")]):
-            if f.is_file():converter.update(str(f.relative_to(root)).encode()+b"\0"+f.read_bytes())
-    try:version=importlib.metadata.version("atif-evals")
-    except importlib.metadata.PackageNotFoundError:version="standalone"
+    version,converter_digest=converter_identity()
     # The aliases and local model paths remain local; their digest is *not*
     # part of the published snapshot, where private terms must not appear.
     value={"contract":CACHE_CONTRACT,"classifier":CLASSIFIER,"flow":FLOW_SCHEMA,
-           "converter":version,"converter_digest":converter.hexdigest(),
+           "converter":version,"converter_digest":converter_digest,
            "topic_aliases":options.get("topic_aliases",{}),
            "python":options.get("python"),"residual":options.get("residual",{})}
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest()
@@ -57,8 +50,7 @@ def refresh_semantic(config_path,limit=250,*,now_ns=None,_locked=False):
         # cache or aggregate pair. Resume by contract + private config identity.
         path=state/"semantic-cache.json"; staging=state/"semantic-work-cache.json"
         def entries(p):
-            if not p.exists():return {}
-            o=read_regular_json(p)
+            o=read_cache(p)
             return o.get("entries",{}) if (o.get("classifier")==CLASSIFIER and o.get("cache_identity")==identity and o.get("contract")==CACHE_CONTRACT) else {}
         cache={**entries(path),**entries(staging)}
         valid_cache={k:v for k,v in cache.items()
@@ -161,8 +153,8 @@ def refresh_semantic(config_path,limit=250,*,now_ns=None,_locked=False):
                 return s
             # Preserve one original cache for private before/after diagnostics.
             if path.exists():
-                existing_cache=read_regular_json(path)
-                if existing_cache.get("classifier")!=CLASSIFIER:
+                existing_cache=read_cache(path)
+                if existing_cache and existing_cache.get("classifier")!=CLASSIFIER:
                     backup=state/"semantic-cache-before-flow.json"
                     if not backup.exists():atomic(backup,existing_cache)
             # Each file uses atomic replacement. The shared metadata and

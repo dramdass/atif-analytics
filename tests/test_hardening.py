@@ -34,4 +34,52 @@ class RecordParsing(unittest.TestCase):
         self.assertIsNone(timestamp("9999-12-31T23:59:59-14:00"))
 
 
+class Embed:
+    def __init__(self,*_):pass
+    def scores(self,texts):return [{"topic":["other",.40,.01],"intent":["other",.40,.01]} for _ in texts]
+    def close(self):pass
+
+
+class Census(unittest.TestCase):
+    def corpus(self,d,**extra):
+        (d/"in").mkdir();cfg=d/"config.json"
+        cfg.write_text(json.dumps({"state_dir":str(d/"state"),"sources":[{"format":"atif","harness":"ATIF","globs":[str(d/"in"/"*.json")]}],"semantic":{"python":"fixture"},**extra}))
+        return cfg
+
+    def test_lexical_and_semantic_select_the_same_capture(self):
+        from atif_analytics.core import aggregate,summarize_trajectory
+        from atif_analytics.semantic import analyze_run,dedup_semantic
+        full=trace("same",["Build a"]*2)
+        partial=trace("same",["Build a"]*5,{"partial_capture":True,"capture_kind":"message-projection"})
+        for order in ((full,partial),(partial,full)):
+            lexical=aggregate([summarize_trajectory(o,"ATIF") for o in order],{})
+            semantic=dedup_semantic([analyze_run(o,"ATIF",Embed()) for o in order])
+            self.assertEqual((lexical["inputs"],sum(r["inputs"] for r in semantic)),(2,2))
+
+    def test_lexical_cache_is_rebuilt_when_rules_or_converters_change(self):
+        from atif_analytics import cli
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d);cfg=self.corpus(d)
+            for i in range(5):(d/"in"/f"{i}.json").write_text(json.dumps(trace(f"s{i}",["Build a prototype"])))
+            reads=[];real=cli.trajectories
+            def spy(path,fmt,**kw):
+                reads.append(path);yield from real(path,fmt,**kw)
+            with patch("atif_analytics.cli.trajectories",spy):
+                cli.refresh(cfg,10);self.assertEqual(len(reads),5)
+                cli.refresh(cfg,10);self.assertEqual(len(reads),5)
+                with patch("atif_analytics.cli.converter_identity",return_value=("next","digest")):
+                    cli.refresh(cfg,10)
+                self.assertEqual(len(reads),10)
+
+    def test_truncated_caches_cause_a_rescan(self):
+        from atif_analytics.cli import refresh
+        from atif_analytics.semantic_runner import refresh_semantic
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d);cfg=self.corpus(d);(d/"in"/"a.json").write_text(json.dumps(trace("a",["Build a prototype"])))
+            with patch("atif_analytics.semantic_runner.EmbedClient",Embed):
+                first=(refresh(cfg,10)["inputs"],refresh_semantic(cfg,10)["inputs"])
+                for name in ("cache.json","semantic-cache.json","semantic-work-cache.json"):(d/"state"/name).write_text("")
+                self.assertEqual((refresh(cfg,10)["inputs"],refresh_semantic(cfg,10)["inputs"]),first)
+
+
 if __name__=="__main__":unittest.main()

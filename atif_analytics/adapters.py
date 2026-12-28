@@ -1,4 +1,7 @@
 """Canonical ATIF adapters. Vendor files are local inputs, never public outputs."""
+import hashlib
+import importlib.metadata
+import importlib.util
 import json
 import os
 import stat
@@ -12,6 +15,18 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 from .safe_io import DEFAULT_MAX_FILE_BYTES, open_regular_fd, read_regular_json, read_regular_text, split_lines
 
 FORMATS=("atif","claude-history","claude-session","claude-stream","codex-session","pi-session","gemini-session","antigravity-transcript","otel","openai-chat","inspect-log","harbor-job")
+
+def converter_identity():
+    """Return (version, source digest) of the installed shared converters."""
+    digest=hashlib.sha256()
+    spec=importlib.util.find_spec("atif_evals")
+    if spec and spec.submodule_search_locations:
+        root=Path(next(iter(spec.submodule_search_locations)))
+        for f in sorted([root/"interaction.py",*(root/"convert").rglob("*.py")]):
+            if f.is_file():digest.update(str(f.relative_to(root)).encode()+b"\0"+f.read_bytes())
+    try:version=importlib.metadata.version("atif-evals")
+    except importlib.metadata.PackageNotFoundError:version="standalone"
+    return version,digest.hexdigest()
 
 def antigravity(path, *, max_bytes=DEFAULT_MAX_FILE_BYTES):
     """Project the documented transcript.jsonl, only explicit human/user and model steps.

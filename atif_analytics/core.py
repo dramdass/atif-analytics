@@ -138,13 +138,24 @@ def summarize_trajectory(obj, harness):
     identity_harness="Claude" if harness=="Claude History" else harness
     digest=hashlib.sha256((identity_harness+"\0"+str(sid)).encode()).hexdigest()
     sc=Counter(k for m,_ in messages if (k:=steering(m)))
-    return {"id":digest,"harness":harness,"inputs":len(messages),"topics":dict(Counter(labels)),
+    return {"id":digest,"harness":harness,"capture":capture_kind(obj,harness),"inputs":len(messages),"topics":dict(Counter(labels)),
             "steering":dict(sc),"controls":sum(bool(CONTROL.search(m)) for m,_ in messages),
             "first":min(dates) if dates else None,"last":max(dates) if dates else None}
 
 def harness_capture_kind(harness):
     if harness=="Claude History":return "history_only"
     if harness=="Antigravity":return "message_only"
+    return "full"
+
+PARTIAL_CAPTURES=("message-projection","decision-candidate-only","v2-review-projection","classification-review-window")
+CAPTURE_RANK={"history_only":0,"message_only":1,"full":2}
+
+def capture_kind(obj,harness):
+    """Classify how much of one trajectory was retained; malformed flags count as partial."""
+    extra=obj.get("extra") or {}
+    kind=extra.get("capture_kind")
+    if harness=="Claude History" or kind=="human-input-history":return "history_only"
+    if harness=="Antigravity" or kind in PARTIAL_CAPTURES or extra.get("partial_capture",False) is not False:return "message_only"
     return "full"
 
 def pool_sources(counts,sess,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
@@ -200,9 +211,10 @@ def aggregate(records,coverage,*,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
         raise ValueError("min_count and min_sessions must be integers >= 5")
     dedup={}
     def rank(rec):
-        # Full trajectories take precedence over a history-only projection, even
-        # when the history index retained more display entries.
-        return (rec["harness"]!="Claude History",rec["inputs"])
+        # Fuller captures take precedence over projections, even when a
+        # projection retained more entries. semantic.dedup_semantic uses the
+        # same order, so both censuses select the same records.
+        return (CAPTURE_RANK[rec.get("capture") or harness_capture_kind(rec["harness"])],rec["inputs"])
     for rec in records:
         if rec and (rec["id"] not in dedup or rank(rec)>rank(dedup[rec["id"]])):dedup[rec["id"]]=rec
     rows=list(dedup.values())

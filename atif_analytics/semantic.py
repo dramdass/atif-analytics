@@ -6,7 +6,7 @@ the collector. Follow-through is an observed event, not proof of causal value.
 import json,os,select,subprocess,hashlib,re,time
 from collections import Counter
 from datetime import datetime,timezone
-from .core import HARNESSES,SOURCE_HARNESSES,TOPICS,human_text,text_part,topic,CONTROL,HYPOTHESIS,CORRECT,EVIDENCE,DIRECTION,validate_trajectory_shape,pool_sources
+from .core import CAPTURE_RANK,HARNESSES,SOURCE_HARNESSES,TOPICS,human_text,text_part,topic,CONTROL,HYPOTHESIS,CORRECT,EVIDENCE,DIRECTION,validate_trajectory_shape,pool_sources,capture_kind,harness_capture_kind
 
 SCHEMA="atif-analytics/semantic-v3"
 LEGACY_SCHEMA="atif-analytics/semantic-v2"
@@ -432,13 +432,10 @@ def analyze_run(obj,harness,embed,residual=None,detail_sink=None,private_aliases
     labels,kinds=resolve_topics(texts,scores,embed,agent_context,residual,private_aliases)
     moves=[intent_move(t,s["intent"]) for t,s in zip(texts,scores)]
     intents=["other" if m=="unknown" else m for m in moves]
-    capture=(obj.get("extra") or {}).get("capture_kind")
-    history=harness=="Claude History" or capture=="human-input-history"
-    partial=harness=="Antigravity" or capture in ("message-projection","decision-candidate-only","v2-review-projection","classification-review-window") or (obj.get("extra") or {}).get("partial_capture",False) is not False
-    capture_kind="history_only" if history else "message_only" if partial else "full"
-    windows=list(interaction_windows(obj,capture_kind,[i for i,_ in indexed]))
+    kind_of_capture=capture_kind(obj,harness)
+    windows=list(interaction_windows(obj,kind_of_capture,[i for i,_ in indexed]))
     from .flow import record_paths
-    flow=record_paths(capture_kind,moves,[w.action for w in windows])
+    flow=record_paths(kind_of_capture,moves,[w.action for w in windows])
     if detail_sink is not None:
         detail_sink.extend({"ordinal":j,"step_index":i,"topic":label,"resolution":kind,"intent":moves[j]}
                            for j,((i,_),label,kind) in enumerate(zip(indexed,labels,kinds)))
@@ -450,17 +447,17 @@ def analyze_run(obj,harness,embed,residual=None,detail_sink=None,private_aliases
         if FORMAL.search(text):
             formal["inputs"]+=1
             formal["sessions"]=1
-            if history:formal["history_only"]+=1
-            elif not partial:
+            if kind_of_capture=="history_only":formal["history_only"]+=1
+            elif kind_of_capture=="full":
                 calls=[c for st in steps[i+1:end] if isinstance(st,dict) and st.get("source")=="agent" for c in (st.get("tool_calls") or [])]
                 if any(FORMAL_TOOL.search(json.dumps(c,default=str)[:8000]) for c in calls):formal["model_check_activity"]+=1
         if kind not in INTERVENTIONS:continue
         ver=w.action=="verification_like"
-        o=capture_kind if w.action=="not_observable" else "tool_activity" if ver else w.action
+        o=kind_of_capture if w.action=="not_observable" else "tool_activity" if ver else w.action
         follow[o]+=1;by_intent[kind][o]+=1
         if ver:follow["verification_activity"]+=1;by_intent[kind]["verification_activity"]+=1
     key=hashlib.sha256((("Claude" if harness=="Claude History" else harness)+"\0"+str(sid)).encode()).hexdigest()
-    return {"id":key,"harness":harness,"inputs":len(texts),"turn_index":[{"topic":label,"resolution":kind,"intent":m} for label,kind,m in zip(labels,kinds,moves)],"topics":dict(Counter(labels)),"resolution":dict(Counter(kinds)),"intents":dict(Counter(intents)),"followthrough":dict(follow),"formal":dict(formal),"by_intent":{k:dict(v) for k,v in by_intent.items()},"capture":capture_kind,"flow":flow}
+    return {"id":key,"harness":harness,"inputs":len(texts),"turn_index":[{"topic":label,"resolution":kind,"intent":m} for label,kind,m in zip(labels,kinds,moves)],"topics":dict(Counter(labels)),"resolution":dict(Counter(kinds)),"intents":dict(Counter(intents)),"followthrough":dict(follow),"formal":dict(formal),"by_intent":{k:dict(v) for k,v in by_intent.items()},"capture":kind_of_capture,"flow":flow}
 
 def migrate_capture_contract(record):
     """Upgrade v1 aggregate-cache records without changing any topic predictions."""
@@ -477,8 +474,8 @@ def dedup_semantic(records):
     """Choose one record per shared identity, independent of source list order."""
     dedup={}
     def rank(x):
-        capture=x.get("capture","history_only" if x["harness"]=="Claude History" else "message_only" if x["harness"]=="Antigravity" else "full")
-        return ({"history_only":0,"message_only":1,"full":2}[capture],x["inputs"],bool(x.get("flow")),hashlib.sha256(json.dumps(x,sort_keys=True,separators=(",",":")).encode()).hexdigest())
+        capture=x.get("capture") or harness_capture_kind(x["harness"])
+        return (CAPTURE_RANK[capture],x["inputs"],bool(x.get("flow")),hashlib.sha256(json.dumps(x,sort_keys=True,separators=(",",":")).encode()).hexdigest())
     for r in records:
         if not r:continue
         r=migrate_capture_contract(r)
