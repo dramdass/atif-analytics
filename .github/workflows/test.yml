@@ -69,4 +69,8 @@ jobs:
           sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/evals-upstream/.venv/bin/python" -m atif_analytics diagnose-receipts "$fixture/traces" --receipts "$fixture/verifier-receipts.json" --receipt-sha256 "$(cat "$fixture/expected-receipt-sha256.txt")" > "$RUNNER_TEMP/receipt-report.json"
           diff -u "$fixture/expected-report.json" "$RUNNER_TEMP/receipt-report.json"
       - run: uv build --build-constraints build-constraints.txt
+      - name: Installed wheel
+        run: |
+          uv run --isolated --no-project --python 3.13.13 --with ./dist/*.whl atif-analytics --version
+          uv run --isolated --no-project --python 3.13.13 --with ./dist/*.whl atif-analytics analyze examples/diagnose/full.json
       - run: git -C evals-upstream diff --exit-code -- uv.lock

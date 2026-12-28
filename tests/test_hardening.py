@@ -161,6 +161,42 @@ def record(sid,capture,turns):
             "formal":{k:0 for k in FORMAL_KEYS},"by_intent":{i:dict(v) for i,v in by.items()},"capture":capture,"flow":record_paths(capture,moves,actions)}
 
 
+class CommandLine(unittest.TestCase):
+    def call(self,*args):
+        import io,sys
+        from contextlib import redirect_stderr,redirect_stdout
+        from atif_analytics.cli import main
+        out,err=io.StringIO(),io.StringIO();code=0
+        with patch.object(sys,"argv",["atif-analytics",*map(str,args)]),redirect_stdout(out),redirect_stderr(err):
+            try:main()
+            except SystemExit as e:
+                code=e.code
+                if isinstance(code,str):err.write(code);code=1
+        return code or 0,out.getvalue(),err.getvalue()
+
+    def test_expected_failures_exit_nonzero_without_a_traceback_or_content(self):
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d);bad=d/"bad.json";bad.write_text('{"PRIVATE_SENTINEL": ')
+            good=d/"good.json";good.write_text(json.dumps(trace("a",["Build a prototype"])))
+            for args in (("analyze",bad),("analyze",d/"absent.json"),("refresh","--config",d/"absent.json"),("refresh","--config",bad),("publish",bad,"--repo","a/b","--user","a")):
+                with self.subTest(args=args[0]):
+                    code,out,err=self.call(*args)
+                    self.assertEqual(code,1);self.assertNotIn("PRIVATE_SENTINEL",out+err);self.assertNotIn("Traceback",err);self.assertTrue(err)
+            code,out,err=self.call("analyze",good,bad)
+            self.assertEqual((code,json.loads(out)["inputs"]),(0,1));self.assertIn("1 of 2",err)
+            self.assertEqual(self.call("--version")[0],0)
+
+    def test_shrinking_census_is_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d);(d/"in").mkdir();cfg=d/"config.json"
+            cfg.write_text(json.dumps({"state_dir":str(d/"state"),"sources":[{"format":"atif","harness":"ATIF","globs":[str(d/"in"/"*.json")]}]}))
+            for i in range(3):(d/"in"/f"{i}.json").write_text(json.dumps(trace(f"s{i}",["Build a prototype"])))
+            self.assertEqual(self.call("refresh","--config",cfg)[2],"")
+            (d/"in"/"0.json").unlink()
+            code,_,err=self.call("refresh","--config",cfg)
+            self.assertEqual(code,0);self.assertIn("census shrank from 3 to 2",err)
+
+
 class JointSuppression(unittest.TestCase):
     COVERAGE={"discovered":1,"processed":1}
 
@@ -174,6 +210,7 @@ class JointSuppression(unittest.TestCase):
     def test_trajectory_prefixes_and_paths_leave_no_small_remainder(self):
         rows=[record(f"one{i}","history_only",[("correction",None)]) for i in range(8)]
         rows+=[record(f"two{i}","history_only",[("unknown",None),("correction",None)]) for i in range(3)]
+        rows+=[record(f"mix{i}","history_only",[("approval",None),("question",None)]) for i in range(3)]
         rows+=[record(f"rest{i}","history_only",[("unknown",None)]*(1+i%3)) for i in range(30)]
         semantic,flow=self.release(rows)
         ended=[p["count"] for p in flow["intervention"]["paths"] if (p["intent"],p["next_move"])==("correction","none")]

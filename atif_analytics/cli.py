@@ -4,6 +4,7 @@ from pathlib import Path
 
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
+from . import __version__
 from .core import HARNESSES, aggregate, summarize_trajectory, validate_snapshot
 from .adapters import FORMATS, converter_identity, trajectories
 from .safe_io import (
@@ -300,8 +301,27 @@ def publish(snapshot,repo,user,branch=None):
     api(path,"--method","PUT","--input","-",input=json.dumps(body))
     return "published aggregate snapshot"
 
+def retained_note(state,name,inputs):
+    """Explain a scan that did not replace the last complete snapshot."""
+    try:kept=read_regular_json(Path(state)/f"{name}-snapshot.json").get("inputs",0)
+    except (OSError,ValueError,AttributeError):return None
+    if type(kept) is int and kept>inputs:
+        return f"{name} census shrank from {kept} to {inputs} inputs; the earlier snapshot is kept until you review candidate-{name}-snapshot.json"
+    return None
+
 def main():
-    p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest="command",required=True)
+    """Run the CLI; report expected failures as one line instead of a traceback."""
+    try:_main()
+    except BlockingIOError:sys.exit("another atif-analytics run holds the state lock; try again later")
+    except KeyError as exc:sys.exit(f"missing required setting: {exc}")
+    except OSError as exc:sys.exit(f"cannot read or write a required file: {exc.strerror or type(exc).__name__}: {exc.filename}")
+    except subprocess.SubprocessError:sys.exit("a gh or local worker command failed or timed out; nothing was published")
+    except (ValueError,RuntimeError) as exc:
+        # Decoder errors keep the whole document in exc.doc; print the position only.
+        sys.exit(f"invalid JSON at line {exc.lineno}" if isinstance(exc,json.JSONDecodeError) else "invalid UTF-8 input" if isinstance(exc,UnicodeError) else str(exc))
+
+def _main():
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument("--version",action="version",version=__version__);sub=p.add_subparsers(dest="command",required=True)
     a=sub.add_parser("analyze",help="Read explicit ATIF files or directories")
     a.add_argument("paths",nargs="+",type=Path);a.add_argument("--harness",choices=HARNESSES,default="ATIF")
     dg=sub.add_parser("diagnose",help="local observable-response diagnostic report over explicit trace files")
@@ -324,6 +344,8 @@ def main():
             try:records.extend(summarize_trajectory(t,ns.harness) for t in trajectories(f,"atif"))
             except Exception:failed+=1
         print(json.dumps(aggregate(records,{"discovered":len(files),"processed":len(files)-failed,"failed":failed}),indent=2))
+        if failed==len(files):p.exit(1,"no input could be analyzed; check that the paths are ATIF v1 JSON\n")
+        if failed:print(f"{failed} of {len(files)} inputs could not be analyzed",file=sys.stderr)
     elif ns.command=="diagnose":
         from .diagnose import diagnose,write_private_queue
         try:
@@ -347,6 +369,7 @@ def main():
             scan_now=time.time_ns()
             s=refresh(ns.config,max(1,ns.limit),now_ns=scan_now,_locked=True)
             print(json.dumps({"inputs":s["inputs"],"sessions":s["sessions"],"coverage":s["coverage"]}))
+            if note:=retained_note(state,"public",s["inputs"]):print(note,file=sys.stderr)
             sem_cfg=regular_config.get("semantic",{})
             sem_enabled=bool(sem_cfg.get("enabled"))
             paired_gate=sem_enabled and bool(sem_cfg.get("publish_paired",False))
@@ -395,6 +418,7 @@ def run_semantic(config,limit,do_publish,*,now_ns=None,expected_corpus=None,publ
         fcntl.flock(sem_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         s=refresh_semantic(config,max(1,limit),now_ns=scan_now,_locked=True)
         print(json.dumps({"semantic_inputs":s["inputs"],"semantic_sessions":s["sessions"],"coverage":s["coverage"]}))
+        if note:=retained_note(state,"semantic",s["inputs"]):print(note,file=sys.stderr)
         flow=read_ready_flow(state,s)
         project=None
         project_enabled=cfg.get("projects",{}).get("publish",False)

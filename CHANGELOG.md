@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Suppress trajectory prefixes and intervention paths jointly, and withhold another neighbouring `by_intent` cell when published totals bound a withheld one below the threshold. `paired_privacy_audit()` also reports small trajectory remainders.
+- Publish paired snapshots together or not at all: `publish` refuses a branch with a semantic companion, and `semantic-refresh --publish` refuses a branch with a lexical snapshot. Legacy schemas and lowered thresholds are not publishable.
+- Select the same capture of a session in the lexical and semantic censuses. Version the lexical cache by its rules and converters; the first refresh after upgrading rescans lexical sources.
+- Keep JSON Lines records that contain U+2028, U+2029 or U+0085, tolerate out-of-range timestamps, and rescan after a truncated private cache.
+- Report a shrinking census on standard error. Expected CLI failures print one line and exit 1, and `analyze` exits 1 when no input could be read. Add `--version`.
+
 ## 0.4.0
 
 - Introduce joint `k`-anonymous `atif-analytics/semantic-v3` snapshot schema (`privacy: {min_count, min_sessions, cross_artifact: "joint-v1"}`):

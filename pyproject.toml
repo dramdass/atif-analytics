@@ -2,10 +2,14 @@
 name = "atif-analytics"
 version = "0.4.0"
 description = "Local-first human collaboration analytics over ATIF trajectories"
+readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 [project.optional-dependencies]
 semantic = ["sentence-transformers>=3.0"]
+[project.urls]
+Repository = "https://github.com/dramdass/atif-analytics"
+Changelog = "https://github.com/dramdass/atif-analytics/blob/main/CHANGELOG.md"
 [project.scripts]
 atif-analytics = "atif_analytics.cli:main"
 [build-system]

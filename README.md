@@ -295,6 +295,8 @@ project companion publish together in one atomic Git commit; refreshes where
 only coverage file counts changed (such as zero-input sessions) retain the
 existing public snapshot without creating a no-op commit. First run locally
 without `--publish`; review the aggregate pair and coverage before enabling it.
+The `publish` and `semantic-refresh --publish` commands refuse to update one file
+when its companions are already published on that branch.
 Incomplete, changed-source or smaller-corpus scans retain the previous pair.
 A private staging cache permits resumption without replacing the last known
 complete pair. Use launchd, a systemd timer or cron to schedule refreshes.
