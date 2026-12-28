@@ -144,4 +144,72 @@ class PublishingGates(unittest.TestCase):
         self.assertIn("lower privacy threshold",message);self.assertEqual(writes,[])
 
 
+def record(sid,capture,turns):
+    """One private semantic record from (move, action) pairs; no text involved."""
+    from collections import Counter
+    from atif_analytics.flow import record_paths
+    from atif_analytics.semantic import FOLLOW,FORMAL_KEYS,INTERVENTIONS
+    moves=[m for m,_ in turns];actions=[a if capture=="full" else "not_observable" for _,a in turns]
+    follow=Counter({c:0 for c in FOLLOW});by={i:Counter({c:0 for c in FOLLOW}) for i in INTERVENTIONS}
+    for m,a in zip(moves,actions):
+        if m not in INTERVENTIONS:continue
+        columns=[capture] if a=="not_observable" else ["tool_activity","verification_activity"] if a=="verification_like" else [a]
+        for c in columns:follow[c]+=1;by[m][c]+=1
+    n=len(turns);harness={"full":"Claude","history_only":"Claude History","message_only":"Antigravity"}[capture]
+    return {"id":sid,"harness":harness,"inputs":n,"topics":{"agents":n},"resolution":{"direct":n},
+            "intents":dict(Counter("other" if m=="unknown" else m for m in moves)),"followthrough":dict(follow),
+            "formal":{k:0 for k in FORMAL_KEYS},"by_intent":{i:dict(v) for i,v in by.items()},"capture":capture,"flow":record_paths(capture,moves,actions)}
+
+
+class JointSuppression(unittest.TestCase):
+    COVERAGE={"discovered":1,"processed":1}
+
+    def release(self,rows):
+        from atif_analytics.flow import aggregate_flow,paired_privacy_audit
+        from atif_analytics.semantic import aggregate_semantic
+        semantic=aggregate_semantic(rows,self.COVERAGE);flow=aggregate_flow(rows,semantic)
+        self.assertTrue(paired_privacy_audit(semantic,flow)["ok"])
+        return semantic,flow
+
+    def test_trajectory_prefixes_and_paths_leave_no_small_remainder(self):
+        rows=[record(f"one{i}","history_only",[("correction",None)]) for i in range(8)]
+        rows+=[record(f"two{i}","history_only",[("unknown",None),("correction",None)]) for i in range(3)]
+        rows+=[record(f"rest{i}","history_only",[("unknown",None)]*(1+i%3)) for i in range(30)]
+        semantic,flow=self.release(rows)
+        ended=[p["count"] for p in flow["intervention"]["paths"] if (p["intent"],p["next_move"])==("correction","none")]
+        shown=[p["count"] for p in flow["trajectories"]["paths"] if p["moves"]==["correction","end_of_capture"]]
+        self.assertEqual((ended,shown),([11],[]))
+        self.assertEqual(sum(p["count"] for p in flow["trajectories"]["paths"]),len(rows))
+
+    def test_audit_reports_small_trajectory_remainders(self):
+        import copy
+        from atif_analytics.flow import paired_privacy_audit,snapshot_digest
+        rows=[record(f"one{i}","history_only",[("correction",None)]) for i in range(8)]
+        rows+=[record(f"two{i}","history_only",[("unknown",None),("correction",None)]) for i in range(3)]
+        rows+=[record(f"rest{i}","history_only",[("unknown",None)]) for i in range(30)]
+        semantic,flow=self.release(rows);bad=copy.deepcopy(flow)
+        bad["trajectories"]["paths"]=[{"capture":"history_only","moves":["correction","end_of_capture"],"count":8},{"capture":"history_only","moves":["suppressed"],"count":33}]
+        bad["snapshot_digest"]=snapshot_digest(bad)
+        self.assertIn("flow_trajectory_path_residual",{x["kind"] for x in paired_privacy_audit(semantic,bad)["findings"]})
+
+    def test_withheld_cells_are_not_bounded_below_the_threshold(self):
+        from collections import Counter
+        from atif_analytics.semantic import INTERVENTIONS,STRATA,_bounded_small_cells
+        tables=(
+            [[0,0,0,0,0,0],[1,0,0,0,0,0],[12,21,16,7,14,25],[0,0,1,0,0,1],[18,20,9,3,16,21]],
+            [[10,11,13,8,4,0],[11,13,3,4,8,2],[12,15,10,5,7,0],[12,17,4,7,9,2],[20,19,7,9,6,0]],
+        )
+        for table in tables:
+            rows=[]
+            for intent,counts in zip(INTERVENTIONS,table):
+                for (capture,action),n in zip(STRATA,counts):
+                    rows+=[record(f"{len(rows)}-{j}",capture,[(intent,action)]) for j in range(n)]
+            semantic,_=self.release(rows)
+            withheld={(i,c) for i,row in semantic["by_intent"].items() for c,v in row.items() if v is None}
+            cells=Counter({(i,*s):n for i,counts in zip(INTERVENTIONS,table) for s,n in zip(STRATA,counts)})
+            self.assertTrue(withheld);self.assertEqual(_bounded_small_cells(cells,withheld,5),[])
+            # Disclosing one more withheld neighbour must be able to trip the check.
+            self.assertTrue(any(_bounded_small_cells(cells,withheld-{x},5) for x in withheld))
+
+
 if __name__=="__main__":unittest.main()

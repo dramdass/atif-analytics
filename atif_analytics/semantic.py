@@ -483,6 +483,50 @@ def dedup_semantic(records):
         if old is None or rank(r)>rank(old):dedup[r["id"]]=r
     return [dedup[k] for k in sorted(dedup)]
 
+STRATA=(("full","verification_like"),("full","tool_activity"),("full","response_only"),("full","no_response"),("history_only","not_observable"),("message_only","not_observable"))
+STRATUM_COLUMN=("tool_activity","tool_activity","response_only","no_response","history_only","message_only")
+
+def _bounded_small_cells(st_count,withheld,k):
+    """Return withheld strata whose published totals still bound them to 1..k-1.
+
+    Disclosed cells are subtracted from the published row and column totals.
+    Each difference between a set of rows and a set of columns then relates
+    the remaining cells; bounds are tightened over all of them.
+    """
+    rows=range(len(INTERVENTIONS));cols=range(len(STRATA))
+    count={(r,c):st_count[(INTERVENTIONS[r],*STRATA[c])] for r in rows for c in cols}
+    hidden={(r,c) for r,c in count if (INTERVENTIONS[r],"verification_activity" if c<2 else STRATUM_COLUMN[c]) in withheld}
+    if not hidden:return []
+    low={x:0 for x in hidden};high={x:sum(count[y] for y in hidden) for x in hidden}
+    # A disclosed tool total fixes the sum of its two hidden parts.
+    pairs=[{(r,0),(r,1)} for r,intent in enumerate(INTERVENTIONS) if (r,0) in hidden and (intent,"tool_activity") not in withheld]
+    groups={(frozenset(p),frozenset()) for p in pairs}
+    for chosen_rows in range(1<<len(rows)):
+        for chosen_cols in range(1<<len(cols)):
+            plus={x for x in hidden if chosen_rows>>x[0]&1 and not chosen_cols>>x[1]&1}
+            minus={x for x in hidden if not chosen_rows>>x[0]&1 and chosen_cols>>x[1]&1}
+            for pair in pairs:
+                if pair<=plus:plus-=pair
+                if pair<=minus:minus-=pair
+            if plus or minus:groups.add((frozenset(plus),frozenset(minus)))
+    # Each equation is (added cells, subtracted cells, known difference).
+    equations=[(p,m,sum(count[x] for x in p)-sum(count[x] for x in m)) for p,m in groups]
+    moved=True
+    while moved:
+        moved=False
+        for plus,minus,diff in equations:
+            pl=sum(low[x] for x in plus);ph=sum(high[x] for x in plus)
+            ml=sum(low[x] for x in minus);mh=sum(high[x] for x in minus)
+            for cells,own_low,own_high,least,most in ((plus,pl,ph,diff+ml,diff+mh),(minus,ml,mh,pl-diff,ph-diff)):
+                for x in cells:
+                    lo=least-(own_high-high[x]);hi=most-(own_low-low[x])
+                    if lo>low[x] or hi<high[x]:
+                        new_low=max(lo,low[x]);new_high=min(hi,high[x])
+                        own_low+=new_low-low[x];own_high+=new_high-high[x]
+                        low[x],high[x]=new_low,new_high;moved=True
+    return [(INTERVENTIONS[r],STRATUM_COLUMN[c]) for r,c in sorted(hidden) if low[(r,c)]>0 and high[(r,c)]<k]
+
+
 def _joint_suppress_by_intent(rows,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS):
     """Joint 2D + flow-aligned k-anonymity suppression for semantic-v3 by_intent.
 
@@ -492,6 +536,8 @@ def _joint_suppress_by_intent(rows,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS
     - 2D row and column complementary suppression (residuals >= min_count and
       >= min_sessions, and >= 2 suppressed cells whenever a disclosed row/column
       has positive residual so linear subtraction cannot recover a single hidden cell),
+    - interval bounds, so no withheld cell is provably between 1 and min_count-1
+      whenever another neighbouring cell can still be withheld,
     - flow-v1 observable/unobservable/total pool complementary suppression so
       semantic-v3 and flow-v1 suppress the exact same set of strata.
     """
@@ -725,6 +771,17 @@ def _joint_suppress_by_intent(rows,min_count=MIN_COUNT,min_sessions=MIN_SESSIONS
                 victim=min(cands,key=lambda st:(st_count[st],st))
                 flow_pool.add(victim)
                 changed=True
+        if changed:continue
+
+        # 2d. Withhold one more neighbour while published totals still bound a
+        # withheld cell below the threshold.
+        for intent,col in _bounded_small_cells(st_count,sem_sup,min_count):
+            cands=[(i,c) for i in INTERVENTIONS for c in ADDITIVE_FOLLOW
+                   if (i==intent)!=(c==col) and (i,c) not in sem_sup and row_total[i]>0 and col_total[c]>0]
+            if cands:
+                sem_sup.add(min(cands,key=lambda x:(raw[x]==0,raw[x],x)))
+                changed=True
+                break
 
     by_intent={
         intent:{

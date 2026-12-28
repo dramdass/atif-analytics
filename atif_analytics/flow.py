@@ -118,7 +118,7 @@ def _coarsen_interventions(counts,k,*,stratum_sessions=None,path_sessions=None,f
     return paths
 
 
-def _coarsen_trajectories(counts,k,*,force_pool_captures=None):
+def _coarsen_trajectories(counts,k,*,force_pool_captures=None,force_pool_paths=()):
     forced=set(force_pool_captures or ())
     strata={}
     for (capture,*moves),n in sorted(counts.items()):
@@ -128,7 +128,7 @@ def _coarsen_trajectories(counts,k,*,force_pool_captures=None):
         total=sum(paths.values())
         if capture in forced or total<k:
             pool+=total;continue
-        large={m:n for m,n in paths.items() if n>=k}
+        large={m:n for m,n in paths.items() if n>=k and (capture,*m) not in force_pool_paths}
         small=total-sum(large.values())
         if 0<small<k and large:
             m=min(large,key=lambda x:(large[x],x));small+=large.pop(m)
@@ -141,6 +141,69 @@ def _coarsen_trajectories(counts,k,*,force_pool_captures=None):
          for capture,paths in sorted(released.items()) for moves,n in sorted(paths.items())]
     if pool:out.append({"capture":SUPPRESSED,"moves":[SUPPRESSED],"count":pool})
     return out
+
+
+def _prefix_keys(capture,moves,terminal):
+    """Yield every move, capture-specific move and adjacent pair a trajectory prefix shows."""
+    for i,m in enumerate(moves):
+        yield (m,)
+        if m not in INTERVENTION_INTENTS:continue
+        yield (capture,m)
+        if i+1<len(moves):yield (capture,m,moves[i+1])
+        elif terminal=="end_of_capture":yield (capture,m,"none")
+
+
+def _trajectory_to_pool(records,paths,k):
+    """Return one released trajectory to pool, or None.
+
+    Trajectory prefixes and intervention paths describe the same turns. What
+    the released prefixes leave over in any move or move-pair total must be
+    zero, or have at least k turns from at least k distinct sessions.
+    """
+    released={(p["capture"],*p["moves"]):p["count"] for p in paths if p["moves"]!=[SUPPRESSED]}
+    if not released:return None
+    shown=set();left=Counter();sessions=defaultdict(set)
+    for r in records:
+        f=r["flow"];capture,*moves,terminal=f["trajectory"]
+        have=Counter({(m,):n for m,n in r["intents"].items() if m!="other"})
+        have[("other",)]=f["intent_resolution"]["explicit_other"]
+        have[("unknown",)]=f["intent_resolution"]["abstained"]
+        for m,cap,_,nxt,n in f["intervention"]:
+            have[(cap,m)]+=n;have[(cap,m,nxt)]+=n
+        if tuple(f["trajectory"]) in released:
+            for key in _prefix_keys(capture,moves,terminal):
+                shown.add(key);have[key]-=1
+        for key,n in have.items():
+            if n>0:left[key]+=n;sessions[key].add(r["id"])
+    small={key for key in shown if left[key] and (left[key]<k or len(sessions[key])<k)}
+    if not small:return None
+    candidates=[(n,t) for t,n in released.items() if small.intersection(_prefix_keys(t[0],t[1:-1],t[-1]))]
+    return min(candidates)[1]
+
+
+def _trajectory_path_violations(semantic,flow,k):
+    """Audit the same rule using published numbers only."""
+    shown=Counter()
+    for p in flow["trajectories"]["paths"]:
+        if p["moves"]!=[SUPPRESSED]:
+            for key in _prefix_keys(p["capture"],p["moves"][:-1],p["moves"][-1]):shown[key]+=p["count"]
+    known={(m,):semantic["intents"][m] for m in MOVES if m in semantic["intents"] and m!="other"}
+    q=flow["intent_resolution"]
+    if q["explicit_other"] is not None:known[("other",)]=q["explicit_other"]
+    if q["abstained"] is not None:known[("unknown",)]=q["abstained"]
+    pairs=defaultdict(Counter)
+    for p in flow["intervention"]["paths"]:
+        if p["capture"]!=SUPPRESSED:pairs[(p["capture"],p["intent"])][p["next_move"]]+=p["count"]
+    for m in INTERVENTION_INTENTS:
+        row=semantic["by_intent"][m]
+        for capture,columns in (("full",("tool_activity","response_only","no_response")),("history_only",("history_only",)),("message_only",("message_only",))):
+            if any(row[c] is None for c in columns):continue
+            total=sum(row[c] for c in columns);known[(capture,m)]=total
+            nexts=pairs[(capture,m)]
+            if SUPPRESSED not in nexts and sum(nexts.values())==total:
+                known.update({(capture,m,n):v for n,v in nexts.items()})
+    return [{"kind":"flow_trajectory_path_residual","residual":known[key]-n,"threshold":k}
+            for key,n in sorted(shown.items()) if key in known and 0<known[key]-n<k]
 
 
 def _trajectory_source_violations(sources,traj_paths,k,*,prefix="flow_semantic"):
@@ -276,36 +339,36 @@ def aggregate_flow(records,semantic,k=MIN_COUNT):
         intent_res={"classified":quality["classified"],"explicit_other":None,"abstained":None}
     else:
         intent_res={"classified":quality["classified"],"explicit_other":eo,"abstained":ab}
-    force_caps=set()
-    traj_paths=_coarsen_trajectories(tc,k,force_pool_captures=force_caps)
-    if semantic.get("schema")=="atif-analytics/semantic-v3":
+    eff_k=k
+    kept_by_cap=Counter()
+    is_v3=semantic.get("schema")=="atif-analytics/semantic-v3"
+    if is_v3:
         eff_k=max(k,semantic["privacy"]["min_sessions"])
-        kept_by_cap={c:0 for c in CAPTURES}
         for r in semantic["sources"]:
             if r["harness"]!="Other":
                 kept_by_cap[harness_capture_kind(r["harness"])]+=r["sessions"]
-        while True:
-            viols=_trajectory_source_violations(semantic["sources"],traj_paths,eff_k)
-            if not viols:break
-            flow_by_cap=Counter(p["capture"] for p in traj_paths if p["capture"]!=SUPPRESSED)
-            flow_counts=Counter()
-            for p in traj_paths:
-                if p["capture"]!=SUPPRESSED:flow_counts[p["capture"]]+=p["count"]
-            released_caps=sorted(flow_counts)
-            if not released_caps:break
-            added=False
-            for v in viols:
-                if v["kind"]=="flow_semantic_source_capture_residual" and v["capture"] not in force_caps:
-                    force_caps.add(v["capture"]);added=True
-            if not added and any(v["kind"]=="flow_semantic_source_other_residual" for v in viols):
-                cands=[c for c in released_caps if flow_counts[c]>kept_by_cap[c]]
-                if cands:
-                    victim=min(cands,key=lambda c:(flow_counts[c],c))
-                    force_caps.add(victim);added=True
-            if not added:
-                victim=min(released_caps,key=lambda c:(flow_counts[c],c))
-                force_caps.add(victim)
-            traj_paths=_coarsen_trajectories(tc,k,force_pool_captures=force_caps)
+    force_caps=set();force_paths=set()
+    def _pool_source_residual(paths):
+        """Pool captures whose totals would isolate a rare harness; True if any was added."""
+        viols=_trajectory_source_violations(semantic["sources"],paths,eff_k)
+        flow_counts=Counter()
+        for p in paths:
+            if p["capture"]!=SUPPRESSED:flow_counts[p["capture"]]+=p["count"]
+        if not viols or not flow_counts:return False
+        direct={v["capture"] for v in viols if v["kind"]=="flow_semantic_source_capture_residual"}-force_caps
+        if direct:
+            force_caps.update(direct);return True
+        cands=sorted(flow_counts)
+        if any(v["kind"]=="flow_semantic_source_other_residual" for v in viols):
+            cands=[c for c in cands if flow_counts[c]>kept_by_cap[c]] or cands
+        force_caps.add(min(cands,key=lambda c:(flow_counts[c],c)))
+        return True
+    while True:
+        traj_paths=_coarsen_trajectories(tc,k,force_pool_captures=force_caps,force_pool_paths=force_paths)
+        if is_v3 and _pool_source_residual(traj_paths):continue
+        rare=_trajectory_to_pool(records,traj_paths,eff_k)
+        if rare is None:break
+        force_paths.add(rare)
     out={"schema":SCHEMA,"classifier":semantic["classifier"],"generated_at":semantic["generated_at"],
         "inputs":inputs,"sessions":sessions,"coverage":dict(semantic["coverage"]),"privacy":{"min_count":k},
         "intent_resolution":intent_res,"semantic_digest":semantic_digest(semantic),
@@ -510,6 +573,7 @@ def paired_privacy_audit(semantic,flow,projects=None,public=None):
             findings.append({"kind":"flow_semantic_unobservable_pool_residual","residual":unobs_rem,"threshold":k})
     k_sess=max(flow["privacy"]["min_count"],semantic["privacy"]["min_sessions"]) if is_v3 else k
     findings.extend(_trajectory_source_violations(semantic["sources"],flow["trajectories"]["paths"],k_sess))
+    findings.extend(_trajectory_path_violations(semantic,flow,k_sess))
     q=flow["intent_resolution"]
     if q["explicit_other"] is not None and q["abstained"] is not None:
         for field in ("explicit_other","abstained"):
